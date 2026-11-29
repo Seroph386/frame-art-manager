@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frame Art Manager runtime data
+/data/
+/artwork-library/
+*.sqlite3
+*.sqlite3-*
