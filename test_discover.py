@@ -67,3 +67,25 @@ def test_image_url_allowlist():
     assert not image_url('https://images.metmuseum.org.evil.test/a')
     assert not image_url('https://images.metmuseum.org@evil.test/a')
     assert not image_url('http://images.metmuseum.org/a')
+
+
+def test_diagnostic_http_status(tmp_path):
+    c = client(tmp_path, lambda req: httpx.Response(403))
+    assert 'HTTP 403' in c.get('/discover?q=Monet').text
+
+
+def test_diagnostic_timeout(tmp_path):
+    def timeout(req):
+        raise httpx.ReadTimeout('test timeout', request=req)
+    assert 'timed out' in client(tmp_path, timeout).get('/discover?q=Monet').text
+
+
+def test_diagnostic_connection(tmp_path):
+    def fail(req):
+        raise httpx.ConnectError('test DNS failure', request=req)
+    assert 'DNS, network or TLS' in client(tmp_path, fail).get('/discover?q=Monet').text
+
+
+def test_diagnostic_invalid_json(tmp_path):
+    c = client(tmp_path, lambda req: httpx.Response(200, json=[]))
+    assert 'invalid response' in c.get('/discover?q=Monet').text
