@@ -6,7 +6,7 @@ Deliver an independently usable decorative-art library in small, tested incremen
 
 ## Architecture and implementation
 
-Use Python for image processing and source adapters, Pillow for complete decoding and color handling, FastAPI for the proposed API, and SQLite plus filesystem storage for the catalog. Keep processing independent of HTTP handlers and UI. Browser interface and container packaging are planned; do not introduce frameworks before they serve a concrete feature. Configuration and storage locations must be injectable. Keep source adapters and publishing adapters separate from the core.
+Use TypeScript on Node.js as the application language. Target Fastify, React/Vite, Sharp/libvips, SQLite and filesystem storage. The initial museum adapter uses native Fetch and Node's built-in test runner. Keep processing independent of HTTP handlers and UI. Introduce packages as needed with a committed lockfile and reproducible npm ci installation. Configuration and storage locations must be injectable. Keep source adapters and publishing adapters separate from the core.
 
 Prefer explicit types, small testable functions, actionable errors, bounded network timeouts and predictable retries for safe operations. Do not retry ambiguous state-changing requests blindly. Pin or constrain dependencies and document installation; review new dependencies for licensing and maintenance. Use migrations for schema changes once persistent catalog storage exists.
 
@@ -28,7 +28,9 @@ Use configurable HA destinations and independently keyed TV upload mappings. Val
 - Regression tests for every fixed defect; negative cases for malformed files, traversal, symlinks and duplicate handling.
 - Mock source and HA responses, including failures, timeouts and skipped actions.
 - Use temporary directories and synthetic artwork fixtures, not personal images.
-- Document reproducible local commands; add automated CI checks as executable tooling lands. No deployment in CI until separately approved.
+- Run `npm test` on every push and pull request through GitHub Actions on Node 22 and 24. Inspect results for the commit under review; do not treat a queued or unavailable run as passing.
+- Add strict type checking, dependency installation via npm ci once a lockfile exists, and build verification as the application gains these components. Add integration tests for the API, browser tests and Docker build checks when those layers exist.
+- Live public API smoke checks are separate and manually invoked; an external outage should not block offline tests. No live device tests or deployment in CI until separately approved.
 - Report exact test commands and results, including skipped or unavailable checks.
 
 ## Assisted development and review
