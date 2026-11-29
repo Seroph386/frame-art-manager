@@ -89,3 +89,23 @@ def test_diagnostic_connection(tmp_path):
 def test_diagnostic_invalid_json(tmp_path):
     c = client(tmp_path, lambda req: httpx.Response(200, json=[]))
     assert 'invalid response' in c.get('/discover?q=Monet').text
+
+
+def test_met_request_format():
+    from met import USER_AGENT
+
+    seen = []
+
+    def capture(req):
+        seen.append(str(req.url))
+        assert req.headers["User-Agent"] == USER_AGENT
+        assert req.headers["Accept"] == "application/json"
+        return httpx.Response(200, json={"total": 0, "objectIDs": None})
+
+    museum = MetClient(httpx.MockTransport(capture))
+    museum.search("Monet")
+    museum.search("Claude Monet", page=1)
+    museum.search("flowers", paintings=False)
+    assert seen[0].endswith("?q=Monet&hasImages=true&departmentId=11&offset=0&limit=12")
+    assert seen[1].endswith("?q=Claude%20Monet&hasImages=true&departmentId=11&offset=12&limit=12")
+    assert seen[2].endswith("?q=flowers&hasImages=true&offset=0&limit=12")
