@@ -1,12 +1,13 @@
 """Bounded, public-domain-only access to The Met collection."""
 from concurrent.futures import ThreadPoolExecutor
 import logging
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
 BASE = "https://collectionapi.metmuseum.org/public/collection"
 PAGE_SIZE = 12
+USER_AGENT = "FrameArtManager/0.2.2 (+https://github.com/Seroph386/frame-art-manager)"
 MAX_BYTES = 20 * 1024 * 1024
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,11 @@ class MetClient:
         self.transport = transport
 
     def client(self):
-        return httpx.Client(timeout=httpx.Timeout(25, connect=10), follow_redirects=False, transport=self.transport, trust_env=False)
+        return httpx.Client(
+            timeout=httpx.Timeout(25, connect=10), follow_redirects=False,
+            transport=self.transport, trust_env=False,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        )
 
     def object(self, client, object_id):
         response = client.get(f"{BASE}/v1/objects/{int(object_id)}")
@@ -62,11 +67,13 @@ class MetClient:
 
     def search(self, query, page=0, paintings=True):
         offset = page * PAGE_SIZE
-        params = {"q": query, "hasImages": "true", "offset": offset, "limit": PAGE_SIZE}
+        params = {"q": query, "hasImages": "true"}
         if paintings:
             params["departmentId"] = 11
+        params.update(offset=offset, limit=PAGE_SIZE)
+        url = f"{BASE}/v1.1/search?{urlencode(params, quote_via=quote)}"
         with self.client() as client:
-            response = client.get(f"{BASE}/v1.1/search", params=params)
+            response = client.get(url)
             response.raise_for_status()
             result = response.json()
             if not isinstance(result, dict) or type(result.get("total")) is not int or (result.get("objectIDs") is not None and not isinstance(result.get("objectIDs"), list)):
@@ -87,7 +94,7 @@ class MetClient:
             obj = self.object(client, object_id)
             if obj is None:
                 raise ValueError("This object has no verified public-domain image.")
-            with client.stream("GET", obj["image"]) as response:
+            with client.stream("GET", obj["image"], headers={"Accept": "image/*"}) as response:
                 response.raise_for_status()
                 data = bytearray()
                 for chunk in response.iter_bytes():
