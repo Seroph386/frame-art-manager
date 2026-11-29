@@ -6,8 +6,8 @@ An open-source, local-first application for discovering, importing, preparing, c
 
 ## Components
 
-- Python image processing and source adapters, with Pillow for full decoding and color management.
-- FastAPI application and a browser-based gallery; frontend technology can evolve independently.
+- TypeScript on Node.js for the backend and source adapters, initially using native Fetch with bounded responses and injectable transport.
+- Target Fastify API, React/Vite frontend and Sharp/libvips image processing. These are planned components, not yet implemented.
 - SQLite catalog and configurable filesystem storage for originals and derivatives. Preserve originals and record attribution, license, hashes and provenance.
 - Museum discovery (Met Open Access initially), generated artwork and explicit personal imports.
 - Review and approval before export or publishing. Support crop-to-fill and preserve-composition options. Prefer 3840x2160, minimum 1920x1080 for full-screen 16:9 derivatives.
@@ -20,6 +20,10 @@ Existing household reminder artwork and automations are not managed by this proj
 ## Development
 
 `devl` is the development branch; `main` is for reviewed releases. Keep runtime libraries, databases, credentials, household configuration and actual artwork out of source control. Tests must run without Home Assistant or a TV. Integration tests are separately authorized. No automatic infrastructure deployment is enabled initially.
+
+## Migration and verification
+
+The TypeScript migration starts with the museum adapter. Keep the Python preview intact until feature parity and existing catalog compatibility have been verified. GitHub Actions runs offline unit tests on Node 22 and 24 for pushes and pull requests. Live museum smoke tests are separate from CI and never call Home Assistant or televisions.
 
 ## First milestone
 
