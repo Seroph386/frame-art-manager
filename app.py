@@ -119,7 +119,7 @@ def check_origin(request: Request):
 
 def create_app(root: Path | None = None, met: MetClient | None = None) -> FastAPI:
     lib = Library(root if root is not None else Path(os.environ.get("FRAME_ART_LIBRARY", "data")))
-    app = FastAPI(title="Frame Art Manager", version="0.2.1")
+    app = FastAPI(title="Frame Art Manager", version="0.2.2")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
     museum = met if met is not None else MetClient()
