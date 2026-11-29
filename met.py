@@ -1,5 +1,6 @@
 """Bounded, public-domain-only access to The Met collection."""
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from urllib.parse import urlsplit
 
 import httpx
@@ -7,6 +8,20 @@ import httpx
 BASE = "https://collectionapi.metmuseum.org/public/collection"
 PAGE_SIZE = 12
 MAX_BYTES = 20 * 1024 * 1024
+log = logging.getLogger(__name__)
+
+
+def error_message(exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return f"The Met could not be reached successfully (HTTP {status})."
+    if isinstance(exc, httpx.TimeoutException):
+        return "The Met request timed out. Please retry."
+    if isinstance(exc, httpx.ConnectError):
+        return "The Met connection failed (DNS, network or TLS). Check the server terminal for details."
+    if isinstance(exc, httpx.HTTPError):
+        return f"The Met request failed ({type(exc).__name__})."
+    return "The Met returned an invalid response. Check the server terminal for details."
 
 
 def image_url(value):
@@ -26,7 +41,7 @@ class MetClient:
         self.transport = transport
 
     def client(self):
-        return httpx.Client(timeout=8, follow_redirects=False, transport=self.transport, trust_env=False)
+        return httpx.Client(timeout=httpx.Timeout(25, connect=10), follow_redirects=False, transport=self.transport, trust_env=False)
 
     def object(self, client, object_id):
         response = client.get(f"{BASE}/v1/objects/{int(object_id)}")
@@ -34,6 +49,8 @@ class MetClient:
             return None
         response.raise_for_status()
         obj = response.json()
+        if not isinstance(obj, dict):
+            raise ValueError("Invalid object response structure")
         if obj.get("objectID") != object_id or obj.get("isPublicDomain") is not True or not image_url(obj.get("primaryImage")):
             return None
         return {"object_id": object_id, "title": str(obj.get("title") or "Untitled"),
@@ -52,11 +69,14 @@ class MetClient:
             response = client.get(f"{BASE}/v1.1/search", params=params)
             response.raise_for_status()
             result = response.json()
+            if not isinstance(result, dict) or type(result.get("total")) is not int or (result.get("objectIDs") is not None and not isinstance(result.get("objectIDs"), list)):
+                raise ValueError("Invalid search response structure")
             ids = [i for i in (result.get("objectIDs") or [])[:PAGE_SIZE] if type(i) is int and i > 0]
             def fetch(i):
                 try:
                     return self.object(client, i), False
-                except (httpx.HTTPError, ValueError):
+                except (httpx.HTTPError, ValueError) as exc:
+                    log.warning("Met object %s: %s: %s", i, type(exc).__name__, exc)
                     return None, True
             with ThreadPoolExecutor(max_workers=4) as pool:
                 records = list(pool.map(fetch, ids))
