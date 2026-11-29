@@ -12,6 +12,12 @@ Applies to the entire Frame Art Manager repository. Human instructions take prec
 - Support multiple independently configured TVs; no hardcoded household identifiers, hosts, credentials or paths.
 - This is a public repo. Do not commit actual artwork, runtime databases, secrets, private inventory, device identifiers or household-specific configuration.
 
+## Technology and CI
+
+- TypeScript/Node.js is the approved application stack. Target Fastify, React/Vite, Sharp/libvips and SQLite. Keep Python as a temporary migration reference until parity is verified.
+- Preserve existing original files and catalog records; verify compatibility against a copy before cutover.
+- Every behavior change requires tests in the same change. Run `npm test` locally where possible and inspect the GitHub Actions CI result on the actual commit before declaring verification complete. Required checks must pass before merge. Never conflate mocked museum tests with live connectivity.
+
 ## Working agreement
 
 1. Inspect current branch, relevant files, tests and outstanding changes before editing. Respect concurrent work.
