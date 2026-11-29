@@ -1,0 +1,77 @@
+"""Bounded, public-domain-only access to The Met collection."""
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+
+import httpx
+
+BASE = "https://collectionapi.metmuseum.org/public/collection"
+PAGE_SIZE = 12
+MAX_BYTES = 20 * 1024 * 1024
+
+
+def image_url(value):
+    if not isinstance(value, str):
+        return ""
+    try:
+        u = urlsplit(value)
+        if u.scheme == "https" and u.netloc == "images.metmuseum.org":
+            return value
+    except ValueError:
+        pass
+    return ""
+
+
+class MetClient:
+    def __init__(self, transport=None):
+        self.transport = transport
+
+    def client(self):
+        return httpx.Client(timeout=8, follow_redirects=False, transport=self.transport, trust_env=False)
+
+    def object(self, client, object_id):
+        response = client.get(f"{BASE}/v1/objects/{int(object_id)}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        obj = response.json()
+        if obj.get("objectID") != object_id or obj.get("isPublicDomain") is not True or not image_url(obj.get("primaryImage")):
+            return None
+        return {"object_id": object_id, "title": str(obj.get("title") or "Untitled"),
+                "artist": str(obj.get("artistDisplayName") or "Unknown artist"),
+                "date": str(obj.get("objectDate") or ""), "license": "CC0",
+                "source_url": f"https://www.metmuseum.org/art/collection/search/{object_id}",
+                "image": image_url(obj["primaryImage"]),
+                "preview": image_url(obj.get("primaryImageSmall")) or image_url(obj["primaryImage"])}
+
+    def search(self, query, page=0, paintings=True):
+        offset = page * PAGE_SIZE
+        params = {"q": query, "hasImages": "true", "offset": offset, "limit": PAGE_SIZE}
+        if paintings:
+            params["departmentId"] = 11
+        with self.client() as client:
+            response = client.get(f"{BASE}/v1.1/search", params=params)
+            response.raise_for_status()
+            result = response.json()
+            ids = [i for i in (result.get("objectIDs") or [])[:PAGE_SIZE] if type(i) is int and i > 0]
+            def fetch(i):
+                try:
+                    return self.object(client, i), False
+                except (httpx.HTTPError, ValueError):
+                    return None, True
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                records = list(pool.map(fetch, ids))
+        return [obj for obj, _ in records if obj], int(result.get("total", 0)), sum(failed for _, failed in records)
+
+    def download(self, object_id):
+        with self.client() as client:
+            obj = self.object(client, object_id)
+            if obj is None:
+                raise ValueError("This object has no verified public-domain image.")
+            with client.stream("GET", obj["image"]) as response:
+                response.raise_for_status()
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError("Museum image exceeds the 20 MiB import limit.")
+            return obj, bytes(data)
