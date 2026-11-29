@@ -1,5 +1,6 @@
 """Local-only decorative artwork import and gallery."""
 import hashlib
+import logging
 import io
 import os
 import sqlite3
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from PIL import Image, UnidentifiedImageError
 import httpx
-from met import MetClient
+from met import MetClient, error_message
 import webui
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -118,7 +119,7 @@ def check_origin(request: Request):
 
 def create_app(root: Path | None = None, met: MetClient | None = None) -> FastAPI:
     lib = Library(root if root is not None else Path(os.environ.get("FRAME_ART_LIBRARY", "data")))
-    app = FastAPI(title="Frame Art Manager", version="0.2.0")
+    app = FastAPI(title="Frame Art Manager", version="0.2.1")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
     museum = met if met is not None else MetClient()
@@ -139,8 +140,9 @@ def create_app(root: Path | None = None, met: MetClient | None = None) -> FastAP
         if q:
             try:
                 rows, total, failed = museum.search(q, page, paintings)
-            except (httpx.HTTPError, ValueError, TypeError):
-                error = "The Met could not be reached or returned an invalid response. Please try again."
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                logging.getLogger(__name__).warning("Met search: %s: %s", type(exc).__name__, exc)
+                error = error_message(exc)
         return webui.discover(q, paintings, page, rows, total, failed, error, lib.met_ids())
 
     @app.post("/discover/{object_id}/save")
@@ -156,7 +158,8 @@ def create_app(root: Path | None = None, met: MetClient | None = None) -> FastAP
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except httpx.HTTPError as exc:
-            raise HTTPException(502, "The Met image could not be downloaded. Please try again.") from exc
+            logging.getLogger(__name__).warning("Met download: %s: %s", type(exc).__name__, exc)
+            raise HTTPException(502, error_message(exc)) from exc
         return RedirectResponse("/", status_code=303)
 
     @app.get("/api/met-provenance")
