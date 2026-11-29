@@ -2,7 +2,18 @@
 
 Local-first decorative artwork management for Samsung Frame TVs.
 
-## Development preview (devl)
+## TypeScript migration preview
+
+The new TypeScript museum adapter is runnable on Node 22.16+ (Node 24 LTS recommended). The existing Python gallery is retained until migration parity is established. No npm dependencies are needed for this first increment.
+
+```sh
+npm test
+npm run met:smoke -- Monet
+```
+
+[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The TypeScript web application is not yet implemented.
+
+## Legacy Python development preview (devl)
 
 The development preview provides a gallery, a dedicated import workspace and a Discover view for The Met. Search public-domain museum images, preview them, and save originals to the persistent local library with provenance. Local PNG/JPEG import, SHA-256 deduplication and image validation are retained. Image preparation, collections, approval/export, Home Assistant and TV control are not implemented yet.
 
