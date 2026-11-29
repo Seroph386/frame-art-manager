@@ -8,6 +8,14 @@ export type Artwork = {
   license: 'CC0'; sourceUrl: string; image: string; preview: string;
 };
 
+export type ExcludedArtwork = {
+  objectId: number;
+  title?: string;
+  reason: 'not_found' | 'not_public_domain' | 'missing_primary_image' | 'unsupported_image_url';
+};
+
+type ObjectResult = { artwork: Artwork } | { excluded: ExcludedArtwork };
+
 export class MetError extends Error {
   readonly status?: number;
   constructor(message: string, status?: number) {
@@ -84,19 +92,29 @@ export class MetClient {
     catch { throw new MetError('Invalid Met JSON response'); }
   }
 
-  async object(id: number): Promise<Artwork | null> {
+  async inspectObject(id: number): Promise<ObjectResult> {
     if (!validId(id)) throw new MetError('Invalid object ID');
     let obj: Record<string, unknown>;
     try { obj = await this.json(`${BASE}/v1/objects/${id}`); }
     catch (err) {
-      if (err instanceof MetError && err.status === 404) return null;
+      if (err instanceof MetError && err.status === 404) return { excluded: { objectId: id, reason: 'not_found' } };
       throw err;
     }
+    if (obj.objectID !== id) throw new MetError('Object response ID does not match request');
+    const title = text(obj.title, 'Untitled');
+    const exclude = (reason: ExcludedArtwork['reason']): ObjectResult => ({ excluded: { objectId: id, title, reason } });
+    if (obj.isPublicDomain !== true) return exclude('not_public_domain');
+    if (typeof obj.primaryImage !== 'string' || !obj.primaryImage.trim()) return exclude('missing_primary_image');
     const image = imageUrl(obj.primaryImage);
-    if (obj.objectID !== id || obj.isPublicDomain !== true || !image) return null;
-    return { objectId: id, title: text(obj.title, 'Untitled'), artist: text(obj.artistDisplayName, 'Unknown artist'),
+    if (!image) return exclude('unsupported_image_url');
+    return { artwork: { objectId: id, title, artist: text(obj.artistDisplayName, 'Unknown artist'),
       date: text(obj.objectDate), license: 'CC0', sourceUrl: `https://www.metmuseum.org/art/collection/search/${id}`,
-      image, preview: imageUrl(obj.primaryImageSmall) ?? image };
+      image, preview: imageUrl(obj.primaryImageSmall) ?? image } };
+  }
+
+  async object(id: number): Promise<Artwork | null> {
+    const result = await this.inspectObject(id);
+    return 'artwork' in result ? result.artwork : null;
   }
 
   async search(query: string, page = 0, paintings = true) {
@@ -111,16 +129,34 @@ export class MetClient {
     const ids = [...new Set((result.objectIDs as unknown[] | null ?? []).filter(validId))].slice(0, PAGE_SIZE);
     const items: Artwork[] = [];
     const failures: { objectId: number; message: string }[] = [];
+    const excluded: ExcludedArtwork[] = [];
     // Limit metadata fan-out to two requests at a time.
     for (let i = 0; i < ids.length; i += 2) {
       const batch = ids.slice(i, i + 2);
-      const results = await Promise.allSettled(batch.map(id => this.object(id)));
+      const results = await Promise.allSettled(batch.map(id => this.inspectObject(id)));
       for (const [index, entry] of results.entries()) {
-        if (entry.status === 'fulfilled') { if (entry.value) items.push(entry.value); }
+        if (entry.status === 'fulfilled') {
+          if ('artwork' in entry.value) items.push(entry.value.artwork);
+          else excluded.push(entry.value.excluded);
+        }
         else failures.push({ objectId: batch[index], message: String(entry.reason) });
       }
     }
-    return { total: result.total, page, items, failures };
+    const nextPage = (page + 1) * PAGE_SIZE < Math.min(result.total, 9996) ? page + 1 : null;
+    return { total: result.total, page, items, failures, excluded, inspected: ids.length, nextPage };
+  }
+
+  // Skip empty raw pages within a fixed request budget. Never skip a page with request failures.
+  async searchAvailable(query: string, page = 0, paintings = true, maxPages = 3) {
+    if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 5) throw new MetError('Invalid page budget');
+    const pages = [];
+    for (let i = 0; i < maxPages; i++) {
+      const result = await this.search(query, page, paintings);
+      pages.push(result);
+      if (result.items.length || result.failures.length || result.nextPage === null) break;
+      page = result.nextPage;
+    }
+    return { pages, result: pages[pages.length - 1] };
   }
 
   async download(id: number): Promise<{ artwork: Artwork; bytes: Buffer }> {
