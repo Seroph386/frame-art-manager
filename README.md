@@ -9,9 +9,11 @@ The new TypeScript museum adapter is runnable on Node 22.16+ (Node 24 LTS recomm
 ```sh
 npm test
 npm run met:smoke -- Monet
+npm run met:smoke -- Monet --pages 5
+npm run met:smoke -- "Claude Monet" --page 2 --pages 1
 ```
 
-[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The TypeScript web application is not yet implemented.
+[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. The TypeScript web application is not yet implemented.
 
 ## Legacy Python development preview (devl)
 
