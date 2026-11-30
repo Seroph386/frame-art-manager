@@ -2,7 +2,7 @@
 
 ## Product direction
 
-Deliver an independently usable decorative-art library in small, tested increments: local import and catalog, image preparation and preview, museum discovery, collections and approval, approved asset hosting and export, then optional HA retrieval integration. Device scheduling and display control remain outside this application. Prioritize a working vertical slice over a broad scaffold. No paid service dependency. External services are optional sources, not required for browsing local artwork.
+Deliver an independently usable decorative-art library in small, tested increments: local import and catalog, image preparation and preview, museum discovery, collections and approval, approved asset hosting and export, then optional HA retrieval integration. Device scheduling and display control remain outside this application. Prioritize a working vertical slice over a broad scaffold. No paid service dependency, required cloud account, telemetry or external AI. All core library and preparation functionality works offline. Internet access is optional for explicitly requested provider operations. Backup and restore of user-owned originals, derivatives, configuration and collections are a stable-release requirement.
 
 ## Architecture and implementation
 
@@ -14,7 +14,7 @@ Prefer explicit types, small testable functions, actionable errors, bounded netw
 
 ## Provider integration
 
-After the initial preparation studio and collection management, implement the provider registry, Settings > Artwork providers, server-side credential management, per-provider request budgets and cache before adding additional museum APIs. Every new provider must document verified upstream limits, terms and rights rules with source links and review dates; enforce a lower application ceiling, allow users to lower it, and handle unknown limits conservatively. Disabled providers must not send requests. Test concurrency, retries, caches and redaction offline. See [provider requirements](PROVIDERS.md).
+The provider registry, provider-scoped provenance, Settings > Artwork providers, per-provider request budgets and persistent cache are implemented for Met. Add Chicago then Cleveland using the shared interface; introduce server-side credential management before adding a key-based provider. Every new provider must document verified upstream limits, terms and rights rules with source links and review dates; enforce a lower application ceiling, allow users to lower it, and handle unknown limits conservatively. Disabled providers must not send requests. Test concurrency, retries, caches and redaction offline. See [provider requirements](PROVIDERS.md).
 
 ## Artwork and data integrity
 
