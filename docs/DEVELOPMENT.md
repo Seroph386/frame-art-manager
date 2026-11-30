@@ -2,7 +2,7 @@
 
 ## Product direction
 
-Deliver an independently usable decorative-art library in small, tested increments: local import and catalog, image preparation and preview, museum discovery, collections and approval, export, optional HA publishing, then TV-specific scheduling. Prioritize a working vertical slice over a broad scaffold. No paid service dependency. External services are optional sources, not required for browsing local artwork.
+Deliver an independently usable decorative-art library in small, tested increments: local import and catalog, image preparation and preview, museum discovery, collections and approval, approved asset hosting and export, then optional HA retrieval integration. Device scheduling and display control remain outside this application. Prioritize a working vertical slice over a broad scaffold. No paid service dependency. External services are optional sources, not required for browsing local artwork.
 
 ## Architecture and implementation
 
@@ -14,13 +14,13 @@ Prefer explicit types, small testable functions, actionable errors, bounded netw
 
 Preserve originals byte-for-byte. Store source, artist, title, license, source identifier/URL where applicable, hashes and derivative provenance. Verify museum public-domain status at ingestion. Do not misrepresent AI-generated or personal image rights. Record processing options and keep derivative identity distinct from original identity.
 
-Prefer 3840x2160 full-screen derivatives, minimum 1920x1080, 16:9, flattened RGB/sRGB PNG or baseline JPEG, target no more than 5 MiB. Native-aspect artwork and matte presentation may use a separately documented profile. Do not silently crop originals. Expose preparation and approval explicitly.
+Use generic versioned output profiles rather than a fixed TV model or universal 16:9 requirement. The initial Samsung-compatible full-screen preset prefers 3840x2160, minimum source crop 1920x1080, flattened RGB/sRGB baseline JPEG or PNG, target no more than 5 MiB. Other display dimensions, orientations, color capabilities and byte limits may be added independently. Preserve originals and allow multiple independently approved derivatives per artwork. Do not silently crop originals. Expose preparation and approval explicitly.
 
 Treat filenames, uploads, manifests, remote responses and artwork metadata as untrusted. Prevent traversal and symlink escapes before file access. Bound image size and decoding resources; validate actual content, not only extensions or headers. Use atomic writes where practical. Do not expose arbitrary filesystem paths through an API. Never scan or operate on the excluded reminder directory.
 
 ## Integration safety
 
-Use configurable HA destinations and independently keyed TV upload mappings. Validate capabilities and response schemas against the installed integration before relying on them. Default selection to non-waking behavior where supported; distinguish selection from upload because upload may wake a TV. No automatic deletes or overwrites. No credentials in logs or fixtures. Publish only explicitly approved derivatives. Do not touch existing reminder automations or images; future scheduling must avoid interference without modifying that system. Live tests require explicit scope and approval, and are performed through the infrastructure testing workflow.
+Expose a generic authenticated read-only asset retrieval contract, with stable IDs, pagination, content hashes, profile metadata and collection membership. HA-specific glue belongs on the consumer side; do not implement device protocols, upload state mappings or rotation schedules in the core. Validate HA service capabilities before any separately authorized integration test; uploads may wake TVs. No automatic deletes or overwrites, no credentials in logs or fixtures, and only explicitly approved derivatives may be published. Do not touch existing reminder automations or images. Live tests require explicit scope and approval, and are performed through the infrastructure testing workflow.
 
 ## Testing and CI
 
