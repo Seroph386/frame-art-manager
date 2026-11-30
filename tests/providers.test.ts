@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MET_POLICY, PROVIDER_SCHEMA, ProviderGateway } from '../src/provider-gateway.ts';
+import { MET_POLICY, CHICAGO_POLICY, CLEVELAND_POLICY, PROVIDER_SCHEMA, ProviderGateway } from '../src/provider-gateway.ts';
 import { MetClient, MetError } from '../src/met.ts';
 import { Library } from '../src/library.ts';
 import { createServer } from '../src/server.ts';
@@ -179,3 +179,18 @@ test('upstream cache directives can prevent or shorten persistent caching',async
   advance(31_000);await met.object(2);assert.equal(calls,4);
 });
 
+
+test('budget revision upgrades untouched legacy defaults once and preserves customized settings',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(PROVIDER_SCHEMA);
+  db.prepare('UPDATE provider_settings SET per_minute=120,per_day=1000,images_per_minute=30 WHERE id=?').run('met');
+  db.prepare('INSERT INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run('chicago',0,25,600,20);
+  db.prepare('INSERT INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run('cleveland',1,30,600,20);
+  const met=new ProviderGateway(db,MET_POLICY);
+  const chicago=new ProviderGateway(db,CHICAGO_POLICY);
+  const cleveland=new ProviderGateway(db,CLEVELAND_POLICY);
+  assert.deepEqual(met.settings(),{enabled:true,...MET_POLICY.ceilings});
+  assert.deepEqual(chicago.settings(),{enabled:false,perMinute:25,perDay:600,imagesPerMinute:20});
+  assert.deepEqual(cleveland.settings(),{enabled:true,...CLEVELAND_POLICY.ceilings});
+  met.update({enabled:true,perMinute:120,perDay:1000,imagesPerMinute:30});
+  assert.deepEqual(new ProviderGateway(db,MET_POLICY).settings(),{enabled:true,perMinute:120,perDay:1000,imagesPerMinute:30});
+});
