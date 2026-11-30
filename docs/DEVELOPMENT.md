@@ -8,6 +8,8 @@ Deliver an independently usable decorative-art library in small, tested incremen
 
 Use TypeScript on Node.js as the application language. Target Fastify, React/Vite, Sharp/libvips, SQLite and filesystem storage. The initial museum adapter uses native Fetch and Node's built-in test runner. Keep processing independent of HTTP handlers and UI. Introduce packages as needed with a committed lockfile and reproducible npm ci installation. Configuration and storage locations must be injectable. Keep source adapters and publishing adapters separate from the core.
 
+Node executes server and test TypeScript with native strip-only mode. Keep erasableSyntaxOnly enabled in tsconfig; avoid constructor parameter properties, enums and other syntax that requires runtime transformation. Use explicit class fields and assignments. A successful frontend build is not a substitute for passing native Node tests.
+
 Prefer explicit types, small testable functions, actionable errors, bounded network timeouts and predictable retries for safe operations. Do not retry ambiguous state-changing requests blindly. Pin or constrain dependencies and document installation; review new dependencies for licensing and maintenance. Use migrations for schema changes once persistent catalog storage exists.
 
 ## Provider integration
