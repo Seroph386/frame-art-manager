@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export COMPOSE_PROJECT_NAME="fam-ci-${GITHUB_RUN_ID:-local}-$"
+export COMPOSE_PROJECT_NAME="fam-ci-${GITHUB_RUN_ID:-local}-${BASHPID}"
 export FRAME_ART_IMAGE=frame-art-manager:ci
 export FRAME_ART_HOST_BIND=127.0.0.1
 export FRAME_ART_ASSET_HOST_BIND=127.0.0.1
