@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, isAbsolute, parse, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
 import type { Artwork } from './met.ts';
-import { prepareImage, PreparationError, type Derivative } from './preparation.ts';
+import { prepareImage, parseRecipe, PreparationError, type Derivative, type Preview } from './preparation.ts';
 
 export const MAX_BYTES = 20 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -157,7 +157,7 @@ export class Library {
     const details = JSON.parse(String(row.details)) as Omit<Derivative, 'approved'>;
     if (!/^[0-9a-f]{64}$/.test(String(row.id)) || !/^[0-9a-f]{64}$/.test(String(row.sha256)) ||
       details.id !== row.id || details.artworkId !== row.artwork_id || details.sha256 !== row.sha256) throw new LibraryError('Invalid derivative record');
-    return { ...details, approved: row.approved === 1 };
+    return { ...details, recipe: parseRecipe(details.recipe), approved: row.approved === 1 };
   }
   derivatives(artworkId: string): Derivative[] {
     if (!this.get(artworkId)) throw new LibraryError('Artwork not found');
@@ -173,7 +173,7 @@ export class Library {
     if (!item) return null;
     return { item, bytes: readOriginal(join(this.prepared, id + '.jpg'), item.sha256) };
   }
-  async prepare(artworkId: string, input: unknown): Promise<Derivative> {
+  async preview(artworkId: string, input: unknown): Promise<{ details: Preview; bytes: Buffer }> {
     if (this.preparing) throw new PreparationError('Another image is being prepared; try again shortly');
     this.preparing = true;
     try {
@@ -181,16 +181,26 @@ export class Library {
       if (!original) throw new LibraryError('Artwork not found');
       const result = await prepareImage(original.bytes, input);
       const sha256 = createHash('sha256').update(result.bytes).digest('hex');
-      const id = createHash('sha256').update(JSON.stringify([artworkId, 1, result.recipe, sha256])).digest('hex');
+      const details: Preview = { artworkId, sha256, recipe: result.recipe,
+        quality: result.quality, bytes: result.bytes.length, width: result.recipe.width, height: result.recipe.height,
+        imageWidth: result.geometry.imageWidth, imageHeight: result.geometry.imageHeight,
+        sourceWidth: result.sourceWidth, sourceHeight: result.sourceHeight, profileVersion: 2,
+        crop: result.geometry.crop, upscaled: result.geometry.upscaled };
+      return { details, bytes: result.bytes };
+    } finally { this.preparing = false; }
+  }
+  async prepare(artworkId: string, input: unknown, expectedSha256: unknown): Promise<Derivative> {
+      if (typeof expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedSha256)) throw new PreparationError('Generate and review a preview before saving');
+      const result = await this.preview(artworkId, input);
+      const sha256 = result.details.sha256;
+      if (sha256 !== expectedSha256) throw new PreparationError('Preview has changed; generate a new preview before saving');
+      const id = createHash('sha256').update(JSON.stringify([artworkId, 2, result.details.recipe, sha256])).digest('hex');
       const existing = this.derivative(id);
       if (existing) {
         this.preparedImage(id);
         return existing;
       }
-      const details: Omit<Derivative, 'approved'> = { id, artworkId, sha256, recipe: result.recipe,
-        quality: result.quality, bytes: result.bytes.length, width: result.recipe.width, height: result.recipe.height,
-        imageWidth: result.geometry.imageWidth, imageHeight: result.geometry.imageHeight,
-        sourceWidth: result.sourceWidth, sourceHeight: result.sourceHeight, createdAt: new Date().toISOString(), profileVersion: 1 };
+      const details: Omit<Derivative, 'approved'> = { ...result.details, id, createdAt: new Date().toISOString() };
       const destination = checked(join(this.prepared, id + '.jpg'), true);
       this.db.exec('BEGIN IMMEDIATE');
       let created = false;
@@ -213,7 +223,6 @@ export class Library {
         if (created) unlinkSync(destination);
         throw err;
       }
-    } finally { this.preparing = false; }
   }
   approve(id: string, approved: boolean): Derivative {
     if (typeof approved !== 'boolean') throw new PreparationError('Approval must be explicit');
@@ -221,6 +230,30 @@ export class Library {
     if (!image) throw new LibraryError('Derivative not found');
     this.db.prepare('UPDATE derivatives SET approved = ? WHERE id = ?').run(approved ? 1 : 0, id);
     return { ...image.item, approved };
+  }
+  deleteDraft(id: string): { deleted: true; cleanupWarning?: string } {
+    const item = this.derivative(id);
+    if (!item) throw new LibraryError('Derivative not found');
+    if (item.approved) throw new PreparationError('Revoke approval before deleting this version');
+    const path = checked(join(this.prepared, id + '.jpg'));
+    readOriginal(path, item.sha256);
+    const tombstone = checked(join(this.prepared, randomUUID() + '.deleted'), true);
+    this.db.exec('BEGIN IMMEDIATE');
+    let moved = false;
+    try {
+      const removed = this.db.prepare('DELETE FROM derivatives WHERE id = ? AND approved = 0').run(id);
+      if (removed.changes !== 1) throw new LibraryError('Draft is no longer available for deletion');
+      renameSync(path, tombstone);
+      moved = true;
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      if (moved) renameSync(tombstone, path);
+      throw error;
+    }
+    try { unlinkSync(tombstone); }
+    catch { return { deleted: true, cleanupWarning: 'Draft removed from the catalog, but its temporary cleanup file remains on disk.' }; }
+    return { deleted: true };
   }
   close() { this.db.close(); }
 }
