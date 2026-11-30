@@ -1,0 +1,11 @@
+# Optional built-in Basic authentication. Use HTTPS for non-loopback clients.
+services:
+  frame-art-manager:
+    environment:
+      FRAME_ART_ADMIN_USER: ${FRAME_ART_ADMIN_USER:?Set an administration username}
+      FRAME_ART_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+    secrets:
+      - admin_password
+secrets:
+  admin_password:
+    file: ${FRAME_ART_ADMIN_PASSWORD_PATH:?Set the path to a private password file}
