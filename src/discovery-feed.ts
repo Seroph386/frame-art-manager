@@ -21,7 +21,12 @@ export function appendResults(feed:DiscoveryFeed,results:ProviderSearchResult[])
   const known=new Set(feed.sources.map(s=>s.providerId));
   const accepted=results.filter(r=>known.has(r.providerId));
   const seen=new Set(feed.items.map(a=>a.providerId+':'+a.objectId));
-  const fresh=interleaveResults(accepted).filter(a=>!seen.has(a.providerId+':'+a.objectId));
+  // Remove already displayed objects before interleaving, so duplicates do not consume a turn.
+  const newGroups:ProviderSearchResult[]=accepted.map(response=>{
+    if(!response.search)return response;
+    return {...response,search:{...response.search,result:{...response.search.result,items:response.search.result.items.filter(a=>!seen.has(response.providerId+':'+a.objectId))}}};
+  });
+  const fresh=interleaveResults(newGroups);
   const bySource=new Map(accepted.map(r=>[r.providerId,r]));
   return {
     items:[...feed.items,...fresh],
