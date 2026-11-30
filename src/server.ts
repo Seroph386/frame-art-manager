@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
+import { deploymentConfig, adminRequestAllowed, adminAuthenticated, type AdminAccess } from './deployment.ts';
 import { AssetAccessError } from './asset-tokens.ts';
 import { createAssetServer } from './asset-server.ts';
 import { ChicagoClient } from './chicago.ts';
@@ -14,7 +15,7 @@ import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
-export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry) {
+export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry, access:AdminAccess={origins:[]}) {
   const providers=registry??new ProviderRegistry();
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
   if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
@@ -23,12 +24,16 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
-    if (!/^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host)) return reply.code(403).send({ error: 'Loopback hosts only' });
     const origin = req.headers.origin;
-    if (origin && origin !== 'http://' + host) return reply.code(403).send({ error: 'Cross-origin request rejected' });
+    if (!adminRequestAllowed(access,host,origin,req.method,req.headers['sec-fetch-site'] as string|undefined)) return reply.code(403).send({error:'Untrusted administration host or origin'});
+    // Minimal health response contains no library data and needs no credentials.
+    if(req.method==='GET'&&req.url==='/healthz')return reply.header('Cache-Control','no-store').send({status:'ok'});
+    if(!adminAuthenticated(access,req.headers.authorization))return reply.header('WWW-Authenticate','Basic realm="Frame Art Manager", charset="UTF-8"').header('Cache-Control','no-store').code(401).send({error:'Administration credentials required'});
+    reply.header('Cache-Control','no-store');
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   });
+  app.get('/healthz',async()=>({status:'ok'}));
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
@@ -174,20 +179,20 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  // Validate deployment configuration before opening any library files.
+  const config=deploymentConfig(process.env);
   const library = new Library(process.env.FRAME_ART_LIBRARY ?? fileURLToPath(new URL('../data-ts/', import.meta.url)));
-  const server = createServer(library);
-  const assetPort=process.env.FRAME_ART_ASSET_PORT;
-  const assets=assetPort!==undefined?createAssetServer(library):null;
+  const server = createServer(library,undefined,undefined,undefined,config.access);
+  const assets=config.assetPort!==null?createAssetServer(library):null;
   let closing=false;
   async function shutdown(){
     if(closing)return;closing=true;
     try{if(assets)await assets.close();}finally{await server.close();}
   }
   try {
-    if(assetPort!==undefined&&(!/^\d{1,5}$/.test(assetPort)||Number(assetPort)<1||Number(assetPort)>65535||Number(assetPort)===Number(process.env.PORT??'8080')))throw new Error('FRAME_ART_ASSET_PORT must be a distinct valid TCP port');
-    await server.listen({ host: '127.0.0.1', port: Number(process.env.PORT ?? '8080') });
+    await server.listen({ host: config.adminHost, port: config.adminPort });
     console.log('Administration: '+server.listeningOrigin);
-    if(assets){await assets.listen({host:'127.0.0.1',port:Number(assetPort)});console.log('Read-only assets: '+assets.listeningOrigin);}
+    if(assets&&config.assetPort!==null){await assets.listen({host:config.assetHost,port:config.assetPort});console.log('Read-only assets: '+assets.listeningOrigin);}
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void shutdown().catch(()=>{process.exitCode=1;}); });
   } catch (error) { console.error(error); await shutdown(); process.exitCode = 1; }
 }
