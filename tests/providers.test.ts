@@ -1,0 +1,120 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MET_POLICY, PROVIDER_SCHEMA, ProviderGateway } from '../src/provider-gateway.ts';
+import { MetClient, MetError } from '../src/met.ts';
+import { Library } from '../src/library.ts';
+import { createServer } from '../src/server.ts';
+import sharp from 'sharp';
+
+const metadata=(id:number)=>({url:'https://collectionapi.metmuseum.org/public/collection/v1/objects/'+id,kind:'metadata' as const});
+const image={url:'https://images.metmuseum.org/example.jpg',kind:'preview' as const};
+function setup(){
+  const db=new DatabaseSync(':memory:');db.exec(PROVIDER_SCHEMA);
+  let now=1_800_000_000_000;
+  const clock={now:()=>now,sleep:async(ms:number)=>{now+=ms;}};
+  const gateway=new ProviderGateway(db,MET_POLICY,clock);
+  return {db,gateway,clock,advance:(ms:number)=>{now+=ms;}};
+}
+test('shared rate gateway serializes requests, coalesces cached metadata and tracks image budget',async t=>{
+  const {db,gateway,clock}=setup();t.after(()=>db.close());
+  const starts:number[]=[];
+  const send=async()=>{starts.push(clock.now());return Buffer.from('ok');};
+  await Promise.all([gateway.request(metadata(1),send),gateway.request(metadata(1),send),gateway.request(metadata(2),send)]);
+  assert.equal(starts.length,2);assert.ok(starts[1]-starts[0]>=500);
+  await gateway.request(metadata(1),send);
+  assert.equal(gateway.status().cacheHits,2);
+  await gateway.request(image,send);
+  await gateway.request({...image,url:'https://images.metmuseum.org/next.jpg'},send);
+  assert.ok(starts[3]-starts[2]>=2000);
+  assert.equal(gateway.status().usage.daily,4);
+  assert.equal(gateway.status().usage.imagesMinute,2);
+  assert.equal(gateway.status().usage.imageBytes,4);
+  await assert.rejects(gateway.request({url:'https://evil.example/file',kind:'preview'},send),/Untrusted/);
+  assert.equal(starts.length,4);
+});
+test('budgets, disablement and settings persist and cannot be raised above ceilings',async t=>{
+  const {db,gateway,clock,advance}=setup();t.after(()=>db.close());
+  const send=async()=>Buffer.from('ok');
+  assert.throws(()=>gateway.update({...gateway.settings(),perMinute:121}),/ceilings/);
+  gateway.update({enabled:true,perMinute:2,perDay:3,imagesPerMinute:1});
+  await gateway.request(image,send);
+  await assert.rejects(gateway.request({...image,url:'https://images.metmuseum.org/next.jpg'},send),/Image request budget/);
+  await gateway.request(metadata(1),send);
+  await assert.rejects(gateway.request(metadata(2),send),/Minute provider budget/);
+  advance(60_000);
+  await gateway.request(metadata(2),send);
+  const reopened=new ProviderGateway(db,MET_POLICY,clock);
+  assert.equal(reopened.status().usage.daily,3);
+  await assert.rejects(reopened.request(metadata(3),send),/Daily provider budget/);
+  reopened.update({...reopened.settings(),enabled:false});
+  await assert.rejects(reopened.request(metadata(1),send),/disabled/);
+  assert.equal(gateway.settings().enabled,false);
+  reopened.update({...reopened.settings(),enabled:true});advance(86_400_000);
+  await reopened.request(metadata(3),send);
+  assert.equal(reopened.status().usage.daily,1);
+});
+test('403 pauses and 429 cooldown survives gateway recreation; resume cannot bypass cooldown',async t=>{
+  const {db,gateway,clock,advance}=setup();t.after(()=>db.close());
+  const ok=async()=>Buffer.from('ok');
+  await assert.rejects(gateway.request(metadata(1),async()=>{throw new MetError('Forbidden',403);}),/Forbidden/);
+  const reopened=new ProviderGateway(db,MET_POLICY,clock);
+  assert.equal(reopened.status().blocked,true);
+  await assert.rejects(reopened.request(metadata(2),ok),/paused/);
+  reopened.resume();
+  await assert.rejects(reopened.request(metadata(2),async()=>{throw new MetError('Too many',429,'120');}),/Too many/);
+  const until=reopened.status().cooldownUntil;assert.ok(until>=clock.now()+120000);
+  reopened.resume();
+  await assert.rejects(reopened.request(metadata(3),ok),/cooling down/);
+  advance(120000);await reopened.request(metadata(3),ok);
+  assert.equal(reopened.status().usage.daily,3);
+});
+test('Met adapter routes metadata, preview and fresh import rights checks through the gateway',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  let allowed=true;let objects=0;let images=0;
+  const met=new MetClient(async url=>{
+    if(String(url).startsWith('https://images.metmuseum.org/')){images++;return new Response('image bytes');}
+    objects++;return Response.json({objectID:1,isPublicDomain:allowed,primaryImage:image.url});
+  },gateway.request);
+  await met.preview(1);await met.preview(1);
+  assert.equal(objects,1);assert.equal(images,1);
+  allowed=false;
+  await assert.rejects(met.download(1),/No verified public-domain/);
+  assert.equal(objects,2);assert.equal(images,1);
+  await assert.rejects(met.preview(1),/No verified public-domain/);
+});
+test('settings API, same-origin preview, local deduplication and disabled discovery',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'provider-settings-'));
+  const lib=new Library(root);
+  const png=await sharp({create:{width:16,height:16,channels:3,background:'blue'}}).png().toBuffer();
+  let calls=0;
+  const museum=new MetClient(async url=>{
+    calls++;
+    if(String(url).startsWith('https://images.metmuseum.org/'))return new Response(new Uint8Array(png));
+    if(String(url).includes('/search?'))return Response.json({total:1,objectIDs:[1]});
+    return Response.json({objectID:1,isPublicDomain:true,primaryImage:image.url});
+  },lib.provider.request);
+  const app=createServer(lib,museum);
+  t.after(async()=>{await app.close();rmSync(root,{recursive:true,force:true});});
+  const headers={host:'localhost'};
+  const list=await app.inject({url:'/api/providers',headers});
+  assert.equal(list.json().items[0].settings.enabled,true);
+  assert.equal((await app.inject({method:'POST',url:'/api/providers/met/test',headers})).statusCode,200);
+  const preview=await app.inject({url:'/api/discover/1/preview',headers});
+  assert.equal(preview.statusCode,200,preview.body);assert.deepEqual(preview.rawPayload,png);
+  const save=await app.inject({method:'POST',url:'/api/discover/1/save',headers});assert.equal(save.statusCode,200,save.body);
+  const before=calls;
+  assert.equal((await app.inject({method:'POST',url:'/api/discover/1/save',headers})).statusCode,200);
+  assert.equal(calls,before);
+  const update=await app.inject({method:'PUT',url:'/api/providers/met',headers,payload:{...lib.provider.settings(),enabled:false}});
+  assert.equal(update.statusCode,200,update.body);
+  assert.equal((await app.inject({url:'/api/discover?q=landscape',headers})).statusCode,400);
+  assert.equal((await app.inject({url:'/api/discover/1/preview',headers})).statusCode,400);
+  assert.equal((await app.inject({method:'POST',url:'/api/providers/met/test',headers})).statusCode,400);
+  assert.equal((await app.inject({url:'/api/artwork/'+save.json().id+'/original',headers})).statusCode,200);
+  assert.equal(calls,before);
+  const reopened=new Library(root);try{assert.equal(reopened.provider.settings().enabled,false);assert.equal(reopened.provider.status().usage.daily,before);}finally{reopened.close();}
+});
