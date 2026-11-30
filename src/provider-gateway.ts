@@ -18,7 +18,7 @@ export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
-type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number};
+export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
 const DAY=86_400_000, MINUTE=60_000, MAX_QUEUE=32;
@@ -33,7 +33,8 @@ export class ProviderGateway {
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
-  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);}
+  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);}
+  get id(){return this.policy.id;}
   private row(){
     return this.db.prepare('SELECT * FROM provider_settings WHERE id=?').get(this.policy.id)!;
   }
@@ -87,11 +88,11 @@ export class ProviderGateway {
     if(Number(r.cooldown_until)>now)throw new ProviderError('Provider is cooling down after HTTP 429');
   }
   private validate(spec:RequestSpec){
-    // The initial supported policy is Met; additional providers must supply an explicit trusted endpoint policy.
-    if(this.policy.id!=='met')throw new ProviderError('Unsupported provider');
     const u=new URL(spec.url);
-    if(u.protocol!=='https:'||u.username||u.password||u.hash||
-      (spec.kind==='metadata'?(u.host!=='collectionapi.metmuseum.org'||!u.pathname.startsWith('/public/collection/')):u.host!=='images.metmuseum.org'))throw new ProviderError('Untrusted provider URL');
+    const met=this.policy.id==='met';
+    const host=spec.kind==='metadata'?(this.policy.metadataHost??(met?'collectionapi.metmuseum.org':'')):(this.policy.imageHost??(met?'images.metmuseum.org':''));
+    const prefix=spec.kind==='metadata'?(this.policy.metadataPrefix??(met?'/public/collection/':'')):(this.policy.imagePrefix??'/');
+    if(!host||!prefix||u.protocol!=='https:'||u.username||u.password||u.hash||u.host!==host||!u.pathname.startsWith(prefix))throw new ProviderError('Untrusted provider URL');
   }
   private async execute(spec:RequestSpec,send:()=>Promise<Buffer>,generation:number){
     for(;;){
