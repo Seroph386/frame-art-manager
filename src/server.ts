@@ -12,18 +12,21 @@ import { AssetAccessError } from './asset-tokens.ts';
 import { createAssetServer } from './asset-server.ts';
 import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
-import { CHICAGO_POLICY, CLEVELAND_POLICY, ProviderError } from './provider-gateway.ts';
+import { SmithsonianClient } from './smithsonian.ts';
+import { smithsonianCredential } from './provider-credentials.ts';
+import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
-import { ProviderRegistry, type SearchTarget, type ProviderSearchResult } from './providers.ts';
+import { ProviderRegistry, validProviderId, type SearchTarget, type ProviderSearchResult } from './providers.ts';
 import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
-export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry, access:AdminAccess={origins:[]}) {
+export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry, access:AdminAccess={origins:[]}, smithsonianKey:()=>string|null=()=>null) {
   const providers=registry??new ProviderRegistry();
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
   if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
   if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
+  if(!registry){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,smithsonianKey);providers.register({gateway,client:new SmithsonianClient(smithsonianKey,gateway.request)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
@@ -165,9 +168,9 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum request failed' }); }
   });
   app.post<{ Params: { id: string };Querystring:{provider?:string} }>('/api/discover/:id/save', async (req, reply) => {
-    const id = Number(req.params.id);
-    if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(id) || id < 1) return reply.code(400).send({ error: 'Invalid object ID' });
     const providerId=req.query.provider??'met';const p=provider(providerId);
+    const id=providerId==='smithsonian'?req.params.id:Number(req.params.id);
+    if((providerId!=='smithsonian'&&!/^\d+$/.test(req.params.id))||!validProviderId(providerId,id))return reply.code(400).send({error:'Invalid object ID'});
     const saved = library.savedProvider(providerId,id);
     if (saved) return saved;
     p.gateway.assertEnabled();
@@ -175,12 +178,14 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     try { result = await p.client.download(id); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum download failed' }); }
     const { artwork, bytes } = result;
+    if(artwork.objectId!==id)return reply.code(502).send({error:'Museum response ID mismatch'});
     return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: providerId }, artwork);
   });
   app.get<{ Params:{id:string};Querystring:{provider?:string} }>('/api/discover/:id/preview', async (req,reply)=>{
-    const id=Number(req.params.id);
-    if(!/^\d+$/.test(req.params.id)||!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'Invalid object ID'});
-    const p=provider(req.query.provider??'met');p.gateway.assertEnabled();
+    const providerId=req.query.provider??'met';const p=provider(providerId);
+    const id=providerId==='smithsonian'?req.params.id:Number(req.params.id);
+    if((providerId!=='smithsonian'&&!/^\d+$/.test(req.params.id))||!validProviderId(providerId,id))return reply.code(400).send({error:'Invalid object ID'});
+    p.gateway.assertEnabled();
     const bytes=await p.client.preview(id);
     const info=await validateImage(bytes);
     return reply.header('Cache-Control','no-store').type(info.format==='PNG'?'image/png':'image/jpeg').send(bytes);
@@ -239,8 +244,9 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   // Validate deployment configuration before opening any library files.
   const config=deploymentConfig(process.env);
+  const smithsonianKey=smithsonianCredential();
   const library = new Library(process.env.FRAME_ART_LIBRARY ?? fileURLToPath(new URL('../data-ts/', import.meta.url)));
-  const server = createServer(library,undefined,undefined,undefined,config.access);
+  const server = createServer(library,undefined,undefined,undefined,config.access,smithsonianKey);
   const assets=config.assetPort!==null?createAssetServer(library):null;
   let closing=false;
   async function shutdown(){
