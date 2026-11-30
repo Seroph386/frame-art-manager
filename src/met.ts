@@ -1,20 +1,12 @@
 /** Public-domain museum discovery and download; no local writes. */
 import type { ProviderTransport, RequestKind, RequestSpec } from './provider-gateway.ts';
+import type { ArtworkProvider, ProviderArtwork, ExcludedArtwork as ProviderExcludedArtwork } from './providers.ts';
 const BASE = 'https://collectionapi.metmuseum.org/public/collection';
 const PAGE_SIZE = 12;
 const MAX_IMAGE = 20 * 1024 * 1024;
 const MAX_JSON = 2 * 1024 * 1024;
-export type Artwork = {
-  objectId: number; title: string; artist: string; date: string;
-  license: 'CC0'; sourceUrl: string; image: string; preview: string;
-};
-
-export type ExcludedArtwork = {
-  objectId: number;
-  title?: string;
-  reason: 'not_found' | 'not_public_domain' | 'missing_primary_image' | 'unsupported_image_url';
-};
-
+export type Artwork = ProviderArtwork;
+export type ExcludedArtwork = ProviderExcludedArtwork;
 type ObjectResult = { artwork: Artwork } | { excluded: ExcludedArtwork };
 
 export class MetError extends Error {
@@ -73,7 +65,7 @@ async function readBounded(response: Response, max: number): Promise<Buffer> {
   }
 }
 
-export class MetClient {
+export class MetClient implements ArtworkProvider {
   private readonly request: typeof fetch;
   private readonly transport?: ProviderTransport;
   constructor(request: typeof fetch = fetch, transport?: ProviderTransport) { this.request = request; this.transport = transport; }
