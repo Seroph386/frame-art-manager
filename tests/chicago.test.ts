@@ -79,7 +79,7 @@ test('Chicago downloads use fresh metadata, permitted size, shared pacing and st
   await client.download(1);
   assert.equal(objects,2);assert.equal(images.length,2);
   assert.ok(images[1].endsWith('/full/1686,/0/default.jpg'));
-  assert.ok(times.every((v,i)=>i===0||v-times[i-1]>=2000));
+  assert.ok(times.every((v,i)=>i===0||v-times[i-1]>=CHICAGO_POLICY.minIntervalMs));
   allowed=false;await assert.rejects(client.download(1),/No verified/);
   assert.equal(objects,3);assert.equal(images.length,2);
   await assert.rejects(gateway.request({url:'https://www.artic.edu.evil.example/iiif/2/x',kind:'preview'},async()=>Buffer.from('x')),/Untrusted/);
