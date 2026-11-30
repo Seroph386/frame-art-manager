@@ -114,7 +114,9 @@ test('Chicago default registration and contact setup; mock end-to-end save prese
   assert.equal((await app.inject({method:'POST',url:'/api/discover/1/save?provider=chicago',headers})).statusCode,200);
   assert.equal(calls,before);
   assert.equal((await app.inject({method:'PUT',url:'/api/providers/chicago',headers,payload:{...gateway.settings(),enabled:false}})).statusCode,200);
-  assert.equal((await app.inject({url:'/api/discover/1/preview?provider=chicago',headers})).statusCode,400);
+  const local=await app.inject({url:'/api/discover/1/preview?provider=chicago',headers});
+  assert.equal(local.statusCode,200);assert.deepEqual(local.rawPayload,png);
+  assert.equal((await app.inject({url:'/api/discover/999/preview?provider=chicago',headers})).statusCode,400);
   assert.equal(calls,before);
 });
 test('production registry includes Chicago disabled by default',async t=>{
