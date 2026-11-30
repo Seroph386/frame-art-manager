@@ -59,3 +59,7 @@ In Settings → Artwork providers, select Art Institute of Chicago, save a conta
 ### Cleveland provider
 
 Select Cleveland Museum of Art in Settings, enable it and save settings, then test the connection and select Cleveland in Discover. No contact address, API key or account is required. The adapter verifies CC0 image eligibility, uses web JPEG previews and prefers print JPEG downloads within existing size limits. Artwork processing and storage remain local.
+
+### Search multiple museums
+
+Discover searches all enabled sources by default. Select individual museums using the source checkboxes, then search. Each artwork identifies its source, and each museum has independent page and retry controls. A failed source does not discard successful results. The combined page contains interleaved current results, not a global relevance ranking. All requests retain independent provider budgets and caches.
