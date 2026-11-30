@@ -127,3 +127,36 @@ test('production registry includes Chicago disabled by default',async t=>{
   const chicago=result.json().items.find((p:{policy:{id:string}})=>p.policy.id==='chicago');
   assert.ok(chicago);assert.equal(chicago.settings.enabled,false);assert.equal(chicago.configured,false);
 });
+
+test('Chicago cold discovery reuses search records, warm browsing is local, and save rechecks rights',async t=>{
+  const {db,gateway,clock}=setup();t.after(()=>db.close());
+  gateway.configureContact({email:'fixture@example.org'});gateway.update({...gateway.settings(),enabled:true});
+  let allowed=true,cacheable=true,searches=0,objects=0,images=0;
+  const client=new ChicagoClient(()=>gateway.contact(),gateway.request,async input=>{
+    const u=new URL(String(input));
+    if(u.host==='www.artic.edu'){images++;return new Response('image');}
+    if(u.pathname.endsWith('/search')){
+      searches++;
+      return Response.json({pagination:{total:2},data:[item(1),item(2,{image_id:'2753b638-d4fb-8e45-3db9-92dde7f053da'})]},{headers:cacheable?{}:{'Cache-Control':'no-store'}});
+    }
+    objects++;return Response.json({data:item(Number(u.pathname.split('/').at(-1)),{is_public_domain:allowed})});
+  },gateway.cachedMetadata);
+  await client.search('landscape',0,false);
+  await Promise.all([client.preview(1),client.preview(1),client.preview(2)]);
+  assert.deepEqual([searches,objects,images],[1,0,2]);
+  await client.search('landscape',0,false);await client.preview(1);
+  assert.deepEqual([searches,objects,images],[1,0,2]);
+  allowed=false;await assert.rejects(client.download(1),/No verified/);
+  assert.deepEqual([searches,objects,images],[1,1,2]);
+  allowed=true;
+  await clock.sleep(16*60000);
+  // Expired search record cannot supply preview rights.
+  await client.preview(2);
+  assert.equal(objects,2);
+  gateway.clearCache();cacheable=false;
+  await client.search('no store',0,false);
+  await client.preview(1);
+  assert.equal(objects,3);
+  gateway.update({...gateway.settings(),enabled:false});
+  await assert.rejects(client.preview(1),/disabled/);
+});
