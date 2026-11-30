@@ -27,10 +27,19 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
-  let backupBusy=false,activeHandlers=0;
-  const tracked=new WeakSet<object>();
-  app.addHook('preHandler',async(req)=>{tracked.add(req);activeHandlers++;});
-  app.addHook('onResponse',async(req)=>{if(tracked.delete(req))activeHandlers--;});
+  let backupBusy=false,activeOperations=0;
+  // Track actual handler execution, not socket/response lifecycle. A disconnected
+  // client must not release a still-running import or upstream provider operation.
+  app.addHook('onRoute',route=>{
+    if(route.url.startsWith('/api/backups'))return;
+    const handler=route.handler;
+    route.handler=async function(req,reply){
+      const mutates=!['GET','HEAD','OPTIONS'].includes(req.method)||route.url.startsWith('/api/discover');
+      if(!mutates)return handler.call(this,req,reply);
+      activeOperations++;
+      try{return await handler.call(this,req,reply);}finally{activeOperations--;}
+    };
+  });
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
     const origin = req.headers.origin;
@@ -66,7 +75,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   });
   app.get('/api/backups',async()=>({items:listBackups(library.root)}));
   app.post('/api/backups',async(_req,reply)=>{
-    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before creating a backup'});
+    if(backupBusy||activeOperations>0)return reply.code(409).send({error:'Finish other library operations before creating a backup'});
     backupBusy=true;
     try{return reply.code(201).send(createManagedBackup(library.root));}finally{backupBusy=false;}
   });
@@ -85,11 +94,11 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   });
   app.post<{Params:{id:string}}>('/api/backups/:id/verify',async req=>verifyBackup(managedBundle(library.root,req.params.id)));
   app.post<{Params:{id:string}}>('/api/backups/:id/preview',async(req,reply)=>{
-    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before reviewing restore'});
+    if(backupBusy||activeOperations>0)return reply.code(409).send({error:'Finish other library operations before reviewing restore'});
     return previewMerge(library.root,managedBundle(library.root,req.params.id));
   });
   app.post<{Params:{id:string};Body:unknown}>('/api/backups/:id/restore',{bodyLimit:32*1024*1024},async(req,reply)=>{
-    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before restoring'});
+    if(backupBusy||activeOperations>0)return reply.code(409).send({error:'Finish other library operations before restoring'});
     backupBusy=true;
     try{return mergeBackup(library.root,managedBundle(library.root,req.params.id),req.body);}
     finally{backupBusy=false;}
