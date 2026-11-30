@@ -14,7 +14,7 @@ import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
 import { SmithsonianClient } from './smithsonian.ts';
 import { ProviderCredentials, smithsonianCredential } from './provider-credentials.ts';
-import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, ProviderError } from './provider-gateway.ts';
+import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, ProviderError, withPreviewSignal } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { ProviderRegistry, validProviderId, type SearchTarget, type ProviderSearchResult } from './providers.ts';
 import { CollectionError } from './collections.ts';
@@ -24,8 +24,8 @@ const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry, access:AdminAccess={origins:[]}, smithsonianKey:()=>string|null=()=>null) {
   const providers=registry??new ProviderRegistry();
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
-  if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
-  if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
+  if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request,fetch,gateway.cachedMetadata)});}
+  if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request,fetch,gateway.cachedMetadata)});}
   const credentials=registry?null:new ProviderCredentials(library.root,smithsonianKey);
   if(credentials){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,credentials.get,credentials.source);providers.register({gateway,client:new SmithsonianClient(credentials.get,gateway.request,fetch,gateway.cachedMetadata)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
@@ -212,7 +212,12 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     const local=library.savedProviderOriginal(providerId,id);
     if(local)return reply.header('Cache-Control','no-store').type(local.artwork.format==='PNG'?'image/png':'image/jpeg').send(local.bytes);
     p.gateway.assertEnabled();
-    const bytes=await p.client.preview(id);
+    const controller=new AbortController();
+    const disconnect=()=>{if(!reply.raw.writableEnded)controller.abort();};
+    reply.raw.once('close',disconnect);
+    let bytes:Buffer;
+    try{if(reply.raw.destroyed)controller.abort();bytes=await withPreviewSignal(controller.signal,()=>p.client.preview(id));}
+    finally{reply.raw.off('close',disconnect);}
     const info=await validateImage(bytes);
     return reply.header('Cache-Control','no-store').type(info.format==='PNG'?'image/png':'image/jpeg').send(bytes);
   });
