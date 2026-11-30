@@ -7,7 +7,7 @@ import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
 import { CHICAGO_POLICY, CLEVELAND_POLICY, ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
-import { ProviderRegistry } from './providers.ts';
+import { ProviderRegistry, type SearchTarget, type ProviderSearchResult } from './providers.ts';
 import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
@@ -49,6 +49,36 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     const item = library.original(req.params.id);
     if (!item) return reply.code(404).send({ error: 'Artwork not found' });
     return reply.type(item.artwork.format === 'PNG' ? 'image/png' : 'image/jpeg').send(item.bytes);
+  });
+  let multiSearchRunning=false;
+  app.post<{Body:unknown}>('/api/discover/search', {bodyLimit:4096}, async (req,reply)=>{
+    const body=req.body as {query?:unknown;scope?:unknown;targets?:unknown}|null;
+    if(!body||typeof body.query!=='string'||!body.query.trim()||body.query.length>200||
+      (body.scope!=='all'&&body.scope!=='paintings')||!Array.isArray(body.targets)||body.targets.length<1||body.targets.length>3)
+      return reply.code(400).send({error:'Select one to three providers and enter a valid search'});
+    const query=body.query.trim(),paintings=body.scope==='paintings';
+    const targets:SearchTarget[]=[];const seen=new Set<string>();
+    for(const value of body.targets){
+      if(!value||typeof value!=='object'||typeof value.providerId!=='string'||!providers.get(value.providerId)||seen.has(value.providerId)||
+        !Number.isInteger(value.page)||value.page<0||value.page>832)
+        return reply.code(400).send({error:'Invalid or duplicate provider search target'});
+      seen.add(value.providerId);targets.push({providerId:value.providerId,page:value.page});
+    }
+    if(multiSearchRunning)return reply.code(429).send({error:'Another discovery search is running; try again when it finishes'});
+    multiSearchRunning=true;
+    try{
+      const results=await Promise.all(targets.map(async(target):Promise<ProviderSearchResult>=>{
+        const p=provider(target.providerId);
+        try{
+          p.gateway.assertEnabled();
+          const search=await p.client.searchAvailable(query,target.page,paintings,3);
+          return {...target,search};
+        }catch(error){
+          return {...target,error:error instanceof ProviderError||error instanceof MetError?error.message:'Museum request failed'};
+        }
+      }));
+      return reply.header('Cache-Control','no-store').send({results});
+    }finally{multiSearchRunning=false;}
   });
   app.get<{ Querystring: { q?: string; page?: string; scope?: string; provider?:string } }>('/api/discover', async (req, reply) => {
     const { q, page = '0', scope = 'paintings', provider:providerId='met' } = req.query;
