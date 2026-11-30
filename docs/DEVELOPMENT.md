@@ -14,7 +14,7 @@ Prefer explicit types, small testable functions, actionable errors, bounded netw
 
 ## Provider integration
 
-The provider registry, provider-scoped provenance, Settings > Artwork providers, per-provider request budgets and persistent cache are implemented for Met. Add Chicago then Cleveland using the shared interface; introduce server-side credential management before adding a key-based provider. Every new provider must document verified upstream limits, terms and rights rules with source links and review dates; enforce a lower application ceiling, allow users to lower it, and handle unknown limits conservatively. Disabled providers must not send requests. Test concurrency, retries, caches and redaction offline. See [provider requirements](PROVIDERS.md).
+The provider registry, provider-scoped provenance, Settings > Artwork providers, per-provider request budgets and persistent cache are implemented for Met and Chicago. Add Cleveland next using the shared interface; introduce server-side credential management before adding a key-based provider. Every new provider must document verified upstream limits, terms and rights rules with source links and review dates; enforce a lower application ceiling, allow users to lower it, and handle unknown limits conservatively. Disabled providers must not send requests. Test concurrency, retries, caches and redaction offline. See [provider requirements](PROVIDERS.md).
 
 ## Artwork and data integrity
 
