@@ -1,0 +1,33 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {ProviderGateway,PROVIDER_SCHEMA,MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY} from '../src/provider-gateway.ts';
+import {providerStatusLabel,canTestProvider,providerTotals} from '../src/provider-settings-view.ts';
+
+test('provider overview distinguishes setup, enablement, historical success and access restrictions',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(PROVIDER_SCHEMA);
+  const met=new ProviderGateway(db,MET_POLICY), chicago=new ProviderGateway(db,CHICAGO_POLICY), cleveland=new ProviderGateway(db,CLEVELAND_POLICY);
+  const now=Date.now();
+  assert.equal(providerStatusLabel(met.status(),now),'Enabled · not tested');
+  assert.equal(providerStatusLabel(chicago.status(),now),'Setup required');
+  assert.equal(providerStatusLabel(cleveland.status(),now),'Disabled');
+  assert.equal(canTestProvider(met.status(),now),true);
+  assert.equal(canTestProvider(chicago.status(),now),false);
+  chicago.configureContact({email:'fixture@example.org'});
+  assert.equal(providerStatusLabel(chicago.status(),now),'Disabled');
+  chicago.update({...chicago.settings(),enabled:true});
+  assert.equal(canTestProvider(chicago.status(),now),true);
+  db.prepare('UPDATE provider_settings SET last_success=? WHERE id=?').run(now,'met');
+  assert.equal(providerStatusLabel(met.status(),now),'Enabled · previously connected');
+  db.prepare('UPDATE provider_settings SET cooldown_until=? WHERE id=?').run(now+60000,'met');
+  assert.equal(providerStatusLabel(met.status(),now),'Cooling down');
+  assert.equal(canTestProvider(met.status(),now),false);
+  assert.equal(canTestProvider(met.status(),now+60000),true);
+  db.prepare('UPDATE provider_settings SET blocked=1 WHERE id=?').run('met');
+  assert.equal(providerStatusLabel(met.status(),now),'Access paused (HTTP 403)');
+  assert.equal(canTestProvider(met.status(),now+60000),false);
+  const items=[met.status(),chicago.status(),cleveland.status()];
+  assert.deepEqual(providerTotals(items),{enabled:2,total:3,cacheBytes:0,cacheLimitMiB:1536});
+  cleveland.configureCache({limitMiB:128});
+  assert.equal(providerTotals([met.status(),chicago.status(),cleveland.status()]).cacheLimitMiB,1152);
+});
