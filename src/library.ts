@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
 import type { Artwork } from './met.ts';
+import { Collections, COLLECTION_SCHEMA } from './collections.ts';
 import { prepareImage, parseRecipe, PreparationError, type Derivative, type Preview } from './preparation.ts';
 
 export const MAX_BYTES = 20 * 1024 * 1024;
@@ -74,6 +75,7 @@ export class Library {
   private readonly originals: string;
   private readonly prepared: string;
   private preparing = false;
+  readonly collections: Collections;
   constructor(root: string) {
     const folder = directory(root);
     this.originals = directory(join(folder, 'originals'));
@@ -93,6 +95,8 @@ export class Library {
         artwork_id TEXT NOT NULL REFERENCES artwork(id), source_url TEXT NOT NULL, object_date TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS derivatives (id TEXT PRIMARY KEY, artwork_id TEXT NOT NULL REFERENCES artwork(id),
         sha256 TEXT NOT NULL, details TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0,1)));`);
+      this.db.exec(COLLECTION_SCHEMA);
+      this.collections = new Collections(this.db);
     } catch (error) { this.db.close(); throw error; }
   }
   list(): CatalogArtwork[] {
@@ -254,6 +258,9 @@ export class Library {
     try { unlinkSync(tombstone); }
     catch { return { deleted: true, cleanupWarning: 'Draft removed from the catalog, but its temporary cleanup file remains on disk.' }; }
     return { deleted: true };
+  }
+  collectionAssets(id: string): Derivative[] {
+    return this.collections.approvedRows(id).map(row => this.derivativeRow(row));
   }
   close() { this.db.close(); }
 }
