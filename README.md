@@ -62,4 +62,4 @@ Select Cleveland Museum of Art in Settings, enable it and save settings, then te
 
 ### Search multiple museums
 
-Discover searches all enabled sources by default. Select individual museums using the source checkboxes, then search. Each artwork identifies its source, and each museum has independent page and retry controls. A failed source does not discard successful results. The combined page contains interleaved current results, not a global relevance ranking. All requests retain independent provider budgets and caches.
+Discover searches all enabled sources by default. Expand Search sources to select individual museums, then search. Each artwork identifies its source. Load more artwork appends new, interleaved results without reordering or replacing existing cards; cursors are tracked internally and exhausted sources are skipped. Retry incomplete sources recovers partial or failed pages without discarding previous results. Searches support up to eight registered sources, at most three adapters concurrently, and do not claim a global relevance ranking. All requests retain independent provider budgets and caches.
