@@ -1,3 +1,4 @@
+import {SearchMetadataIndex} from './search-metadata.ts';
 import type {ArtworkProvider,ProviderArtwork,DiscoveryPage,DiscoveryResult,ExcludedArtwork} from './providers.ts';
 import {validProviderId} from './providers.ts';
 import type {ProviderTransport,RequestKind,RequestSpec} from './provider-gateway.ts';
@@ -59,9 +60,8 @@ export class SmithsonianClient implements ArtworkProvider{
   private readonly credential:()=>string|null;
   private readonly transport:ProviderTransport;
   private readonly request:typeof fetch;
-  private readonly cachedMetadata:(url:string)=>Buffer|null;
-  private readonly searchPages=new Map<string,string>();
-  constructor(credential:()=>string|null,transport:ProviderTransport,request:typeof fetch=fetch,cachedMetadata:(url:string)=>Buffer|null=()=>null){this.credential=credential;this.transport=transport;this.request=request;this.cachedMetadata=cachedMetadata;}
+  private readonly searchPages:SearchMetadataIndex;
+  constructor(credential:()=>string|null,transport:ProviderTransport,request:typeof fetch=fetch,cachedMetadata:(url:string)=>Buffer|null=()=>null){this.credential=credential;this.transport=transport;this.request=request;this.searchPages=new SearchMetadataIndex(cachedMetadata);}
   private get(url:string,kind:RequestKind,fresh=false){
     const spec:RequestSpec={url,kind,fresh};
     return this.transport(spec,async()=>{
@@ -100,8 +100,7 @@ export class SmithsonianClient implements ArtworkProvider{
       if(seen.has(id))continue;seen.add(id);
       if('artwork'in result){
         items.push(result.artwork);
-        this.searchPages.delete(id);this.searchPages.set(id,url);
-        if(this.searchPages.size>500)this.searchPages.delete(this.searchPages.keys().next().value!);
+        this.searchPages.remember(id,url);
       }else excluded.push(result.excluded);
     }
     return {total,page,items,excluded,failures:[],inspected:response.rows.length,nextPage:(page+1)*PAGE_SIZE<Math.min(total,(MAX_PAGE+1)*PAGE_SIZE)?page+1:null};
@@ -125,19 +124,15 @@ export class SmithsonianClient implements ArtworkProvider{
     const result=await this.search('Studio Interior',0,false,true);
     if(!result.items.length)throw new MetError('Smithsonian responded, but the known-artwork test found no supported CC0 images ('+result.total+' raw matches; '+result.excluded.length+' excluded)');
   }
-  private cachedArtwork(id:number|string):ProviderArtwork|null{
-    const url=this.searchPages.get(String(id));
-    if(!url)return null;
-    const bytes=this.cachedMetadata(url);
-    if(!bytes){this.searchPages.delete(String(id));return null;}
-    try{
-      const envelope=record(JSON.parse(bytes.toString('utf8')));
+  private cachedArtwork(id:number|string){
+    return this.searchPages.lookup(id,value=>{
+      const envelope=record(value);
       if(envelope.status!==200)return null;
       const row=array(record(envelope.response).rows).find(value=>record(value).url===id&&record(value).type==='edanmdm');
       if(!row)return null;
       const result=normalize(row);
       return 'artwork'in result?result.artwork:null;
-    }catch{return null;}
+    });
   }
   async preview(id:number|string){const artwork=this.cachedArtwork(id)??await this.object(id);return this.get(artwork.preview,'preview');}
   async download(id:number|string){const artwork=await this.object(id,true);return {artwork,bytes:await this.get(artwork.image,'download',true)};}
