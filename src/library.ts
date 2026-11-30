@@ -15,7 +15,7 @@ const MAX_PIXELS = 40_000_000;
 
 export class LibraryError extends Error {}
 
-function checked(path: string, missing = false): string {
+export function checked(path: string, missing = false): string {
   if (!isAbsolute(path)) throw new LibraryError('Library path must be absolute');
   const root = parse(path).root;
   const parts = path.slice(root.length).split(sep).filter(Boolean);
@@ -73,6 +73,7 @@ export async function validateImage(bytes: Buffer) {
 type ImportMetadata = { title: string; artist: string; source: string; license: string };
 
 export class Library {
+  readonly root: string;
   private readonly db: DatabaseSync;
   private readonly originals: string;
   private readonly prepared: string;
@@ -83,6 +84,7 @@ export class Library {
   private readonly cacheDb: DatabaseSync;
   constructor(root: string) {
     const folder = directory(root);
+    this.root = folder;
     this.originals = directory(join(folder, 'originals'));
     this.prepared = directory(join(folder, 'prepared'));
     const path = checked(join(folder, 'catalog.sqlite3'), true);
