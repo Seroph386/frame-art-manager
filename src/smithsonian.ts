@@ -8,13 +8,26 @@ type RecordValue=Record<string,any>;
 const record=(v:unknown):RecordValue=>v&&typeof v==='object'&&!Array.isArray(v)?v as RecordValue:{};
 const text=(v:unknown,fallback='')=>typeof v==='string'&&v.trim()?v.trim().slice(0,500):fallback;
 const array=(v:unknown):unknown[]=>Array.isArray(v)?v:[];
-function imageUrl(v:unknown):string|null{
+// IDS publishes both legacy query IDs and newer path IDs. Rebuild the URL
+// from a strictly validated identifier instead of forwarding arbitrary parameters.
+function imageUrl(v:unknown,size:number):string|null{
   if(typeof v!=='string')return null;
   try{
     const u=new URL(v);
-    if(u.protocol!=='https:'||u.host!=='ids.si.edu'||u.username||u.password||u.hash||!/^\/ids\/deliveryService\/id\/[A-Za-z0-9:\/_.-]+$/.test(u.pathname)||u.pathname.includes('..'))return null;
-    // Use the provider's bounded JPEG rendition, never a raw archival download.
-    u.search='';return u.href;
+    if(!['http:','https:'].includes(u.protocol)||u.host!=='ids.si.edu'||u.username||u.password||u.hash)return null;
+    let id:string;
+    if(u.pathname==='/ids/deliveryService'){
+      const ids=u.searchParams.getAll('id');
+      if(ids.length!==1)return null;
+      id=ids[0];
+    }else if(u.pathname.startsWith('/ids/deliveryService/id/')){
+      id=decodeURIComponent(u.pathname.slice('/ids/deliveryService/id/'.length));
+    }else return null;
+    // Reject nested URLs, traversal, arbitrary path segments and encoded query injection.
+    if(!/^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,299}|ark:\/[0-9]{1,20}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,299})$/.test(id)||id.includes('..'))return null;
+    const result=new URL('https://ids.si.edu/ids/deliveryService');
+    result.searchParams.set('id',id);result.searchParams.set('max',String(size));
+    return result.href;
   }catch{return null;}
 }
 function normalize(row:unknown,paintings=false):{artwork:ProviderArtwork}|{excluded:ExcludedArtwork}{
@@ -27,11 +40,11 @@ function normalize(row:unknown,paintings=false):{artwork:ProviderArtwork}|{exclu
   if(record(d.metadata_usage).access!=='CC0')return exclude('not_public_domain');
   const media=array(record(d.online_media).media).map(record).filter(m=>m.type==='Images'&&record(m.usage).access==='CC0');
   if(!media.length)return exclude('not_public_domain');
-  const image=media.map(m=>imageUrl(m.content)).find(Boolean);
-  if(!image)return exclude('unsupported_image_url');
+  const eligible=media.map(m=>({image:imageUrl(m.content,4096),preview:imageUrl(m.content,800)})).find(m=>m.image&&m.preview);
+  if(!eligible?.image||!eligible.preview)return exclude('unsupported_image_url');
   const artist=array(f.name).map(record).filter(n=>/artist|maker|creator|photographer|designer|painter/i.test(text(n.label))).map(n=>text(n.content)).filter(Boolean).join('; ').slice(0,500);
   const date=array(f.date).map(record).map(n=>text(n.content)).find(Boolean)??'';
-  return {artwork:{objectId:id,title,artist:artist||'Unknown artist',date,license:'CC0',sourceUrl:'https://www.si.edu/object/'+encodeURIComponent(id),image:image+'?max=4096',preview:image+'?max=800'}};
+  return {artwork:{objectId:id,title,artist:artist||'Unknown artist',date,license:'CC0',sourceUrl:'https://www.si.edu/object/'+encodeURIComponent(id),image:eligible.image,preview:eligible.preview}};
 }
 async function bounded(response:Response,max:number){
   const reader=response.body?.getReader();if(!reader)throw new MetError('Empty Smithsonian response');
@@ -66,14 +79,15 @@ export class SmithsonianClient implements ArtworkProvider{
     const bytes=await this.get(url,'metadata',fresh);
     try{const result=record(JSON.parse(bytes.toString('utf8')));if(result.status!==200)throw new Error();return record(result.response);}catch{throw new MetError('Invalid Smithsonian API response');}
   }
-  private searchUrl(query:string,page:number,paintings:boolean,rows=PAGE_SIZE){
-    const q='('+query+') AND online_media_type:Images AND media_usage:CC0'+(paintings?' AND object_type:Painting':'');
-    return BASE+'category/art_design/search?'+new URLSearchParams({q,start:String(page*PAGE_SIZE),rows:String(rows),sort:'relevancy'});
+  private searchUrl(query:string,page:number){
+    // Use the documented category and query parameter. Verify image rights and
+    // painting scope locally; upstream field filters can silently return zero.
+    return BASE+'category/art_design/search?'+new URLSearchParams({q:query,start:String(page*PAGE_SIZE),rows:String(PAGE_SIZE),sort:'relevancy'});
   }
-  async search(query:string,page=0,paintings=true):Promise<DiscoveryPage>{
+  async search(query:string,page=0,paintings=true,fresh=false):Promise<DiscoveryPage>{
     query=query.trim();
     if(!query||query.length>200||!Number.isInteger(page)||page<0||page>MAX_PAGE)throw new MetError('Invalid Smithsonian search or page');
-    const response=await this.json(this.searchUrl(query,page,paintings));
+    const response=await this.json(this.searchUrl(query,page),fresh);
     const total=response.rowCount;
     if(!Number.isSafeInteger(total)||total<0||!Array.isArray(response.rows)||response.rows.length>PAGE_SIZE)throw new MetError('Invalid Smithsonian search response');
     const items:ProviderArtwork[]=[],excluded:ExcludedArtwork[]=[],seen=new Set<string>();
@@ -99,7 +113,11 @@ export class SmithsonianClient implements ArtworkProvider{
     if(!('artwork'in result))throw new MetError('No verified CC0 Smithsonian image');
     return result.artwork;
   }
-  async testConnection(){const response=await this.json(this.searchUrl('landscape',0,false,1),true);if(!Number.isSafeInteger(response.rowCount)||!Array.isArray(response.rows))throw new MetError('Invalid Smithsonian search response');}
+  async testConnection(){
+    // A valid empty response is not evidence that discovery works.
+    const result=await this.search('Studio Interior',0,false,true);
+    if(!result.items.length)throw new MetError('Smithsonian responded, but the known-artwork test found no supported CC0 images ('+result.total+' raw matches; '+result.excluded.length+' excluded)');
+  }
   async preview(id:number|string){const artwork=await this.object(id);return this.get(artwork.preview,'preview');}
   async download(id:number|string){const artwork=await this.object(id,true);return {artwork,bytes:await this.get(artwork.image,'download',true)};}
 }
