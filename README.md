@@ -54,12 +54,16 @@ See [AGENTS.md](AGENTS.md), [architecture](docs/ARCHITECTURE.md) and [developmen
 
 ### Chicago provider
 
-In Settings → Artwork providers, select Art Institute of Chicago, save a contact email, enable the provider and save settings. Test connection explicitly, then select Chicago in Discover. No API key or account required. Chicago permits 843px previews and 1686px public-domain image downloads; the preparation studio can resize them for your display. Contact email is stored in the local database and sent in Chicago metadata API headers only. All cached data, artwork, collections and processing remain local.
+In Settings → Artwork providers, expand Art Institute of Chicago, save a contact email, then select Enable provider. Test connection explicitly, then select Chicago in Discover. No API key or account required. Chicago permits 843px previews and 1686px public-domain image downloads; the preparation studio can resize them for your display. Contact email is stored in the local database and sent in Chicago metadata API headers only. All cached data, artwork, collections and processing remain local.
 
 ### Cleveland provider
 
-Select Cleveland Museum of Art in Settings, enable it and save settings, then test the connection and select Cleveland in Discover. No contact address, API key or account is required. The adapter verifies CC0 image eligibility, uses web JPEG previews and prefers print JPEG downloads within existing size limits. Artwork processing and storage remain local.
+Expand Cleveland Museum of Art in Settings, select Enable provider, then test the connection and select Cleveland in Discover. No contact address, API key or account is required. The adapter verifies CC0 image eligibility, uses web JPEG previews and prefers print JPEG downloads within existing size limits. Artwork processing and storage remain local.
 
 ### Search multiple museums
 
 Discover searches all enabled sources by default. Expand Search sources to select individual museums, then search. Each artwork identifies its source. Load more artwork appends new, interleaved results without reordering or replacing existing cards; cursors are tracked internally and exhausted sources are skipped. Retry incomplete sources recovers partial or failed pages without discarding previous results. Searches support up to eight registered sources, at most three adapters concurrently, and do not claim a global relevance ranking. All requests retain independent provider budgets and caches.
+
+### Provider settings
+
+Settings lists all sources and their last-known status in a compact overview. Expand a provider to enable or disable it, configure its contact if required, or test connectivity. Request limits, cache storage, usage statistics and API policy have separate expandable sections. Refresh status updates local counters without making museum requests. The cache overview is the sum of provider payload budgets, not actual SQLite disk usage.
