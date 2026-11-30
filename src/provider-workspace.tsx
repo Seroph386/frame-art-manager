@@ -12,10 +12,11 @@ const time=(value:number)=>value?new Date(value).toLocaleString():'Never';
 export function ProviderWorkspace({onEnabled}:{onEnabled:(enabled:boolean)=>void}){
   const [status,setStatus]=useState<Status|null>(null);
   const [settings,setSettings]=useState<ProviderSettings|null>(null);
+  const [cacheLimit,setCacheLimit]=useState(512);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
-  function accept(value:Status,reset=true){setStatus(value);if(reset)setSettings(value.settings);onEnabled(value.settings.enabled);}
+  function accept(value:Status,reset=true){setStatus(value);if(reset){setSettings(value.settings);setCacheLimit(value.cache.limitMiB);}onEnabled(value.settings.enabled);}
   async function refresh(reset=false){const data=await request<{items:Status[]}>('/api/providers');accept(data.items[0],reset);}
   useEffect(()=>{void refresh(true).catch(e=>setError(String(e.message)));},[]);
   async function run(work:()=>Promise<void>){
@@ -44,10 +45,16 @@ export function ProviderWorkspace({onEnabled}:{onEnabled:(enabled:boolean)=>void
           <div className="toolbar"><button className="primary" disabled={!dirty||busy}>Save provider settings</button><button type="button" disabled={busy||dirty||!status.settings.enabled||status.blocked||status.cooldownUntil>Date.now()} onClick={()=>void run(async()=>{accept(await request<Status>('/api/providers/met/test','POST'));setNotice('Connection test succeeded.');})}>Test connection</button>{status.blocked&&<button type="button" disabled={busy||dirty} onClick={()=>{if(window.confirm('Resume only after reviewing the provider access issue. Continue?'))void run(async()=>{accept(await request<Status>('/api/providers/met/resume','POST'));setNotice('Access pause cleared.');});}}>Resume access</button>}</div>
         </fieldset>
       </form>
+      <div className="section-head"><h3>Persistent cache</h3><small>Separate from saved artwork</small></div>
+      <form className="provider-fields" onSubmit={e=>{e.preventDefault();void run(async()=>{const next=await request<Status>('/api/providers/met/cache','PUT',{limitMiB:cacheLimit});accept(next,false);setCacheLimit(next.cache.limitMiB);setNotice('Cache limit saved.');});}}>
+        <label>Cache capacity (MiB)<input type="number" min={0} max={2048} required value={cacheLimit} onChange={e=>setCacheLimit(Number(e.target.value))} disabled={busy}/></label>
+        <p className="muted">{(status.cache.bytes/1048576).toFixed(2)} MiB of {status.cache.limitMiB} MiB used · {status.cache.entries} unexpired responses. Set zero to disable persistent storage. Older entries are evicted automatically.</p>
+        <div className="toolbar"><button className="primary" disabled={busy||cacheLimit===status.cache.limitMiB}>Save cache limit</button><button type="button" disabled={busy} onClick={()=>{if(window.confirm('Clear cached discovery responses? Saved artwork, prepared versions and collections are not affected.'))void run(async()=>{accept(await request<Status>('/api/providers/met/cache','DELETE'),false);setNotice('Discovery cache cleared.');});}}>Clear discovery cache</button></div>
+      </form>
       <div className="section-head"><h3>Local usage</h3><small>Refresh to see current totals</small></div>
       <div className="stats"><div><strong>{status.usage.minute} / {status.settings.perMinute}</strong>Last minute</div><div><strong>{status.usage.daily} / {status.settings.perDay}</strong>Last 24 hours</div><div><strong>{status.usage.imagesMinute} / {status.settings.imagesPerMinute}</strong>Images / minute</div></div>
-      <div className="provider-facts"><p>Original download attempts: {status.usage.downloads}</p><p>Image bytes received: {(status.usage.imageBytes/1048576).toFixed(2)} MiB (24h)</p><p>Cache hits: {status.cacheHits} · {status.cacheEntries} cached responses (this process)</p><p>Queued / running: {status.queued}</p><p>Last successful upstream response: {time(status.lastSuccess)}</p>{status.cooldownUntil>Date.now()&&<p>Cooldown until {time(status.cooldownUntil)}</p>}</div>
-      <p className="muted">Usage represents this server only, not remaining quota at the museum. Metadata and preview caches expire and are held in memory; original downloads require fresh rights verification.</p>
+      <div className="provider-facts"><p>Original download attempts: {status.usage.downloads}</p><p>Image bytes received: {(status.usage.imageBytes/1048576).toFixed(2)} MiB (24h)</p><p>Cache hits: {status.cacheHits} · {status.cacheEntries} cached responses (persistent)</p><p>Queued / running: {status.queued}</p><p>Last successful upstream response: {time(status.lastSuccess)}</p>{status.cooldownUntil>Date.now()&&<p>Cooldown until {time(status.cooldownUntil)}</p>}</div>
+      <p className="muted">Usage represents this server only, not remaining quota at the museum. Searches expire after at most 15 minutes, object metadata after 24 hours and previews after 7 days. Upstream cache directives can shorten these periods. Cache hit counts reset on restart; saved cache entries and usage budgets persist. New original downloads require fresh rights verification.</p>
     </div>:<p className="muted">Loading provider settings…</p>}
   </section>;
 }
