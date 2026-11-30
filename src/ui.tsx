@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client';
 import type { CatalogArtwork } from './catalog.ts';
 import type { MetClient, Artwork } from './met.ts';
 import { Studio } from './studio.tsx';
+import { CollectionWorkspace } from './collection-workspace.tsx';
 import './ui.css';
 
 type Search = Awaited<ReturnType<MetClient['searchAvailable']>>;
 type Catalog = { items: CatalogArtwork[]; savedMetIds: number[] };
-type View = 'gallery' | 'discover' | 'import' | 'studio';
+type View = 'gallery' | 'discover' | 'import' | 'studio' | 'collections';
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const body = await response.json();
@@ -52,15 +53,15 @@ function App() {
   function openStudio(item: CatalogArtwork) { setStudio(item); setSelected(null); setView('studio'); setError(''); setNotice(''); }
   function go(next: View) { setStudio(null); setView(next); setSelected(null); setError(''); setNotice(''); }
   const visible = catalog.items.filter(a => (!source || a.source === source) && (a.title + ' ' + a.artist).toLowerCase().includes(filter.toLowerCase()));
-  const displayTitle = view === 'gallery' ? 'Your collection' : view === 'discover' ? 'Discover artwork' : view === 'studio' ? 'Prepare artwork' : 'Import artwork';
+  const displayTitle = view === 'collections' ? 'Collections' : view === 'gallery' ? 'Your gallery' : view === 'discover' ? 'Discover artwork' : view === 'studio' ? 'Prepare artwork' : 'Import artwork';
   return <div className="shell">
     <aside><div className="brand"><span className="mark">◇</span><div>Frame Art<small>MANAGER</small></div></div>
       <div className="nav-title">WORKSPACE</div>
-      <nav>{([['gallery','▦','Gallery'],['discover','⌕','Discover'],['import','＋','Import']] as const).map(([key,icon,label]) =>
+      <nav>{([['gallery','▦','Gallery'],['collections','▤','Collections'],['discover','⌕','Discover'],['import','＋','Import']] as const).map(([key,icon,label]) =>
         <button key={key} className={view===key?'active':''} aria-current={view===key?'page':undefined} onClick={()=>go(key)} disabled={busy}><span>{icon}</span>{label}</button>)}</nav>
       <div className="sidefoot"><span className="dot"/> Local library<br/><small>Development preview</small></div>
     </aside>
-    <main><header><div><div className="eyebrow">FRAME ART MANAGER</div><h1>{displayTitle}</h1><p className="muted">{view==='discover'?'Explore public-domain museum collections.':view==='gallery'?'Keep the art you love, ready for your next display.':view==='studio'?'Prepare and review display-ready versions.':'Preserve your original, with its attribution and rights information.'}</p></div><button className="primary" disabled={busy} onClick={()=>go(view==='gallery'?'discover':'gallery')}>{view==='gallery'?'Discover artwork':'View gallery'} · {catalog.items.length}</button></header>
+    <main><header><div><div className="eyebrow">FRAME ART MANAGER</div><h1>{displayTitle}</h1><p className="muted">{view==='discover'?'Explore public-domain museum collections.':view==='collections'?'Organize artwork into reusable groups for display rotations.':view==='gallery'?'Keep the art you love, ready for your next display.':view==='studio'?'Prepare and review display-ready versions.':'Preserve your original, with its attribution and rights information.'}</p></div><button className="primary" disabled={busy} onClick={()=>go(view==='gallery'?'discover':'gallery')}>{view==='gallery'?'Discover artwork':'View gallery'} · {catalog.items.length}</button></header>
     {error&&<div role="alert" className="message error">{error}</div>}
     {notice&&<div role="status" className="message">{notice}</div>}
     {view==='discover'&&<>
@@ -79,6 +80,7 @@ function App() {
       <div className="grid">{visible.map(item=><article className="art" key={item.id}><button className="art-image" onClick={()=>setSelected(item)}><img loading="lazy" src={'/api/artwork/'+item.id+'/original'} alt={item.title}/></button><div className="info"><h3>{item.title}</h3><p>{item.artist||'Unknown artist'}</p><div className="card-actions"><span className="tag">{item.license}</span><span>{item.width} × {item.height}</span><button className="primary" onClick={()=>openStudio(item)}>Prepare</button></div></div></article>)}</div>
       {!visible.length&&<div className="empty"><h2>No artwork to display</h2><p>Discover artwork or import a decorative original.</p><button className="primary" onClick={()=>go('discover')}>Explore museum</button> <button onClick={()=>go('import')}>Import file</button></div>}
     </>}
+    {view==='collections'&&<CollectionWorkspace artwork={catalog.items} onPrepare={openStudio}/>}
     {view==='studio'&&studio&&<Studio key={studio.id} artwork={studio} onBack={()=>go('gallery')}/>}
     {view==='import'&&<form className="import-form" onSubmit={e=>{
       e.preventDefault(); const form=new FormData(e.currentTarget); if(!file)return;
