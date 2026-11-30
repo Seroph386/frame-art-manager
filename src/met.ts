@@ -1,4 +1,5 @@
 /** Public-domain museum discovery and download; no local writes. */
+import type { ProviderTransport, RequestKind } from './provider-gateway.ts';
 const BASE = 'https://collectionapi.metmuseum.org/public/collection';
 const PAGE_SIZE = 12;
 const MAX_IMAGE = 20 * 1024 * 1024;
@@ -18,10 +19,12 @@ type ObjectResult = { artwork: Artwork } | { excluded: ExcludedArtwork };
 
 export class MetError extends Error {
   readonly status?: number;
-  constructor(message: string, status?: number) {
+  readonly retryAfter?: string;
+  constructor(message: string, status?: number, retryAfter?: string) {
     super(message);
     this.name = 'MetError';
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -72,30 +75,34 @@ async function readBounded(response: Response, max: number): Promise<Buffer> {
 
 export class MetClient {
   private readonly request: typeof fetch;
-  constructor(request: typeof fetch = fetch) { this.request = request; }
+  private readonly transport?: ProviderTransport;
+  constructor(request: typeof fetch = fetch, transport?: ProviderTransport) { this.request = request; this.transport = transport; }
 
-  private async get(url: string, accept: string, max: number): Promise<Buffer> {
+  private async get(url: string, accept: string, max: number, kind: RequestKind = 'metadata', fresh = false): Promise<Buffer> {
+    const send = async () => {
     const response = await this.request(url, {
       headers: { Accept: accept, 'User-Agent': 'FrameArtManager/0.3.0 (+https://github.com/Seroph386/frame-art-manager)' },
       redirect: 'error', signal: AbortSignal.timeout(25000),
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new MetError(`Met HTTP ${response.status}`, response.status);
+      throw new MetError(`Met HTTP ${response.status}`, response.status, response.headers.get('retry-after') ?? undefined);
     }
     return readBounded(response, max);
+    };
+    return this.transport ? this.transport({url,kind,fresh},send) : send();
   }
 
-  private async json(url: string): Promise<Record<string, unknown>> {
-    const data = await this.get(url, 'application/json', MAX_JSON);
+  private async json(url: string, fresh = false): Promise<Record<string, unknown>> {
+    const data = await this.get(url, 'application/json', MAX_JSON, 'metadata', fresh);
     try { return record(JSON.parse(data.toString('utf8'))); }
     catch { throw new MetError('Invalid Met JSON response'); }
   }
 
-  async inspectObject(id: number): Promise<ObjectResult> {
+  async inspectObject(id: number, fresh = false): Promise<ObjectResult> {
     if (!validId(id)) throw new MetError('Invalid object ID');
     let obj: Record<string, unknown>;
-    try { obj = await this.json(`${BASE}/v1/objects/${id}`); }
+    try { obj = await this.json(`${BASE}/v1/objects/${id}`, fresh); }
     catch (err) {
       if (err instanceof MetError && err.status === 404) return { excluded: { objectId: id, reason: 'not_found' } };
       throw err;
@@ -112,8 +119,8 @@ export class MetClient {
       image, preview: imageUrl(obj.primaryImageSmall) ?? image } };
   }
 
-  async object(id: number): Promise<Artwork | null> {
-    const result = await this.inspectObject(id);
+  async object(id: number, fresh = false): Promise<Artwork | null> {
+    const result = await this.inspectObject(id, fresh);
     return 'artwork' in result ? result.artwork : null;
   }
 
@@ -159,10 +166,16 @@ export class MetClient {
     return { pages, result: pages[pages.length - 1] };
   }
 
-  async download(id: number): Promise<{ artwork: Artwork; bytes: Buffer }> {
+  async preview(id: number): Promise<Buffer> {
     const artwork = await this.object(id);
     if (!artwork) throw new MetError('No verified public-domain image');
-    const bytes = await this.get(artwork.image, 'image/*', MAX_IMAGE);
+    return this.get(artwork.preview, 'image/*', MAX_IMAGE, 'preview');
+  }
+
+  async download(id: number): Promise<{ artwork: Artwork; bytes: Buffer }> {
+    const artwork = await this.object(id, true);
+    if (!artwork) throw new MetError('No verified public-domain image');
+    const bytes = await this.get(artwork.image, 'image/*', MAX_IMAGE, 'download', true);
     // Full decoding and format validation belong to the image-processing layer.
     return { artwork, bytes };
   }
