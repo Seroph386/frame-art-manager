@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {closeSync,constants,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,readSync,readdirSync,renameSync,writeFileSync,writeSync} from 'node:fs';
+import {closeSync,constants,fstatSync,fsyncSync,linkSync,lstatSync,mkdirSync,openSync,readSync,readdirSync,renameSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
 import {join,relative,sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {checked,MAX_BYTES} from './library.ts';
@@ -54,10 +54,10 @@ function readSmall(path:string,max:number){
 // Copy and hash in bounded chunks; never collect artwork or a database in one giant buffer.
 export function transfer(root:string,entry:Expected,destination?:string):Entry{
   const {fd,size}=regular(join(root,entry.path),entry.max);
-  let out:number|undefined;
+  let out:number|undefined,temp:string|undefined;
   try{
     if(entry.bytes!==undefined&&size!==entry.bytes)throw new BackupError('Backup byte count mismatch: '+entry.path);
-    if(destination)out=openSync(checked(join(destination,entry.path),true),constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    if(destination){temp=checked(join(destination,entry.path+'.'+randomUUID()+'.tmp'),true);out=openSync(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);}
     const hash=createHash('sha256'),chunk=Buffer.allocUnsafe(1024*1024);
     let total=0;
     while(total<size){
@@ -70,9 +70,9 @@ export function transfer(root:string,entry:Expected,destination?:string):Entry{
     if(readSync(fd,chunk,0,1,null)!==0)throw new BackupError('Backup file changed during read');
     const sha256=hash.digest('hex');
     if(entry.sha256!==undefined&&sha256!==entry.sha256)throw new BackupError('Backup checksum mismatch: '+entry.path);
-    if(out!==undefined)fsyncSync(out);
+    if(out!==undefined){fsyncSync(out);linkSync(temp!,checked(join(destination!,entry.path),true));}
     return {path:entry.path,bytes:total,sha256};
-  }finally{closeSync(fd);if(out!==undefined)closeSync(out);}
+  }finally{closeSync(fd);if(out!==undefined)closeSync(out);if(temp)try{unlinkSync(temp);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}}
 }
 export function database(root:string,name:string){
   const path=checked(join(root,name));
