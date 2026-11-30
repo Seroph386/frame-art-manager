@@ -22,7 +22,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
-    if (error instanceof ProviderError) return reply.code(429).send({ error: error.message });
+    if (error instanceof ProviderError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
     const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
     const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
@@ -32,7 +32,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:[library.provider.status()]}));
   app.put<{Body:unknown}>('/api/providers/met', {bodyLimit:4096}, async req=>library.provider.update(req.body));
   app.post('/api/providers/met/resume', async ()=>library.provider.resume());
-  app.post('/api/providers/met/test', async ()=>{ library.provider.assertEnabled(); await museum.searchAvailable('landscape',0,true,1); return library.provider.status(); });
+  app.post('/api/providers/met/test', async ()=>{ library.provider.assertEnabled(); await museum.testConnection(); return library.provider.status(); });
   app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/original', async (req, reply) => {
     const item = library.original(req.params.id);
