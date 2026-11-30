@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
+import { AssetAccessError } from './asset-tokens.ts';
+import { createAssetServer } from './asset-server.ts';
 import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
 import { CHICAGO_POLICY, CLEVELAND_POLICY, ProviderError } from './provider-gateway.ts';
@@ -30,6 +32,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
+    if (error instanceof AssetAccessError) return reply.code(400).send({ error: error.message });
     if (error instanceof ProviderError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
     const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
@@ -37,6 +40,9 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     if (status === 500) console.error(error);
     return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error instanceof Error ? error.message : 'Invalid request' });
   });
+  app.get('/api/asset-tokens',async(_req,reply)=>reply.header('Cache-Control','no-store').send({items:library.assetTokens.list()}));
+  app.post<{Body:unknown}>('/api/asset-tokens',{bodyLimit:1024},async(req,reply)=>reply.header('Cache-Control','no-store').code(201).send(library.assetTokens.create(req.body)));
+  app.delete<{Params:{id:string}}>('/api/asset-tokens/:id',async(req,reply)=>reply.header('Cache-Control','no-store').send(library.assetTokens.revoke(req.params.id)));
   app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:providers.list()}));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider', {bodyLimit:4096}, async req=>provider(req.params.provider).gateway.update(req.body));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/contact', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureContact(req.body));
@@ -170,9 +176,18 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const library = new Library(process.env.FRAME_ART_LIBRARY ?? fileURLToPath(new URL('../data-ts/', import.meta.url)));
   const server = createServer(library);
+  const assetPort=process.env.FRAME_ART_ASSET_PORT;
+  const assets=assetPort!==undefined?createAssetServer(library):null;
+  let closing=false;
+  async function shutdown(){
+    if(closing)return;closing=true;
+    try{if(assets)await assets.close();}finally{await server.close();}
+  }
   try {
+    if(assetPort!==undefined&&(!/^\d{1,5}$/.test(assetPort)||Number(assetPort)<1||Number(assetPort)>65535||Number(assetPort)===Number(process.env.PORT??'8080')))throw new Error('FRAME_ART_ASSET_PORT must be a distinct valid TCP port');
     await server.listen({ host: '127.0.0.1', port: Number(process.env.PORT ?? '8080') });
-    console.log(server.listeningOrigin);
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void server.close(); });
-  } catch (error) { console.error(error); await server.close(); process.exitCode = 1; }
+    console.log('Administration: '+server.listeningOrigin);
+    if(assets){await assets.listen({host:'127.0.0.1',port:Number(assetPort)});console.log('Read-only assets: '+assets.listeningOrigin);}
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void shutdown().catch(()=>{process.exitCode=1;}); });
+  } catch (error) { console.error(error); await shutdown(); process.exitCode = 1; }
 }
