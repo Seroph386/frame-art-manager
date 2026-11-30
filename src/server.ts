@@ -20,9 +20,10 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
-    const status = error.statusCode && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500;
+    const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
+    const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
     if (status === 500) console.error(error);
-    return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error.message });
+    return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error instanceof Error ? error.message : 'Invalid request' });
   });
   app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/original', async (req, reply) => {
