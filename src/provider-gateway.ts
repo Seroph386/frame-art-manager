@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { ProviderCache, MAX_CACHE_MIB } from './provider-cache.ts';
 
 export class ProviderError extends Error {}
 export const MET_POLICY = {
@@ -9,7 +10,7 @@ export const MET_POLICY = {
 } as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
 export type RequestKind = 'metadata'|'preview'|'download';
-export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean };
+export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number };
 export type ProviderTransport = (spec:RequestSpec, send:()=>Promise<Buffer>)=>Promise<Buffer>;
 export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_settings (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, per_minute INTEGER NOT NULL, per_day INTEGER NOT NULL, images_per_minute INTEGER NOT NULL, cooldown_until INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0);
@@ -18,22 +19,21 @@ export const PROVIDER_SCHEMA = `
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
 type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number};
-type CacheEntry={bytes:Buffer;expires:number};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
-const DAY=86_400_000, MINUTE=60_000, MAX_CACHE=64*1024*1024, MAX_QUEUE=32;
+const DAY=86_400_000, MINUTE=60_000, MAX_QUEUE=32;
 export class ProviderGateway {
   private readonly db:DatabaseSync;
   private readonly policy:Policy;
   private readonly clock:Clock;
-  private cache=new Map<string,CacheEntry>();
-  private cacheBytes=0;
+  private readonly cache:ProviderCache;
+  private cacheEpoch=0;
   private cacheHits=0;
   private pending=new Map<string,Promise<Buffer>>();
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
-  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock){this.db=db;this.policy=policy;this.clock=clock;}
+  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);}
   private row(){
     return this.db.prepare('SELECT * FROM provider_settings WHERE id=?').get(this.policy.id)!;
   }
@@ -48,9 +48,15 @@ export class ProviderGateway {
     if(typeof s.enabled!=='boolean'||!within(s.perMinute,this.policy.ceilings.perMinute)||!within(s.perDay,this.policy.ceilings.perDay)||!within(s.imagesPerMinute,this.policy.ceilings.imagesPerMinute))throw new ProviderError('Limits must be positive integers within application ceilings');
     const prior=this.settings();
     this.db.prepare('UPDATE provider_settings SET enabled=?,per_minute=?,per_day=?,images_per_minute=? WHERE id=?').run(s.enabled?1:0,s.perMinute,s.perDay,s.imagesPerMinute,this.policy.id);
-    if(prior.enabled!==s.enabled){this.generation++;this.cache.clear();this.cacheBytes=0;this.pending.clear();}
+    if(prior.enabled!==s.enabled){this.generation++;this.cache.clear();this.cacheEpoch++;this.pending.clear();}
     return this.status();
   }
+  configureCache(input:unknown){
+    const limit=(input as {limitMiB?:unknown}|null)?.limitMiB;
+    if(typeof limit!=='number'||!Number.isInteger(limit)||limit<0||limit>MAX_CACHE_MIB)throw new ProviderError('Cache limit must be a whole number from 0 to 2048 MiB');
+    this.cacheEpoch++;this.cache.setLimit(limit,this.clock.now());return this.status();
+  }
+  clearCache(){this.cacheEpoch++;this.cache.clear();this.pending.clear();return this.status();}
   resume(){
     // Explicit administrator action clears a 403 block, never an active Retry-After.
     this.db.prepare('UPDATE provider_settings SET blocked=0 WHERE id=?').run(this.policy.id);
@@ -70,7 +76,8 @@ export class ProviderGateway {
   }
   status(){
     const now=this.clock.now(),r=this.row();
-    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:this.cache.size,queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
+    const cache=this.cache.stats(now);
+    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
   }
   assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');}
   private check(){
@@ -96,7 +103,7 @@ export class ProviderGateway {
       if(spec.kind!=='metadata'&&u.imagesMinute>=s.imagesPerMinute)throw new ProviderError('Image request budget exhausted; try again later');
       const wait=Math.max(0,(u.lastRequest===null?0:u.lastRequest+this.policy.minIntervalMs-now),spec.kind==='metadata'||u.lastImage===null?0:u.lastImage+this.policy.imageIntervalMs-now);
       if(wait>0){await this.clock.sleep(wait);continue;}
-      if(spec.fresh){const key=spec.kind+':'+spec.url;const hit=this.cache.get(key);if(hit){this.cache.delete(key);this.cacheBytes-=hit.bytes.length;}}
+      if(spec.fresh)this.cache.delete(spec.kind+':'+spec.url);
       // Reserve before network I/O. Count failed requests too.
       const row=this.db.prepare('INSERT INTO provider_requests(provider_id,at,kind) VALUES(?,?,?)').run(this.policy.id,now,spec.kind);
       try{
@@ -124,25 +131,19 @@ export class ProviderGateway {
     const now=this.clock.now();
     const cacheable=!spec.fresh&&spec.kind!=='download';
     if(cacheable){
-      const hit=this.cache.get(key);
-      if(hit&&hit.expires>now){this.cache.delete(key);this.cache.set(key,hit);this.cacheHits++;return hit.bytes;}
-      if(hit){this.cache.delete(key);this.cacheBytes-=hit.bytes.length;}
+      const hit=this.cache.get(key,now);
+      if(hit){this.cacheHits++;return hit;}
       const running=this.pending.get(key);
       if(running){this.cacheHits++;return running;}
     }
     if(this.queued>=MAX_QUEUE)throw new ProviderError('Provider request queue is full; retry shortly');
     this.queued++;
-    const generation=this.generation;
+    const generation=this.generation,epoch=this.cacheEpoch;
     const work=this.tail.then(()=>this.execute(spec,send,generation)).then(bytes=>{
-      if(cacheable&&bytes.length<=MAX_CACHE&&generation===this.generation){
-        const old=this.cache.get(key);if(old)this.cacheBytes-=old.bytes.length;
-        this.cache.delete(key);
-        while(this.cache.size>=512||this.cacheBytes+bytes.length>MAX_CACHE){
-          const first=this.cache.entries().next().value;
-          if(!first)break;this.cache.delete(first[0]);this.cacheBytes-=first[1].bytes.length;
-        }
-        this.cache.set(key,{bytes,expires:this.clock.now()+(spec.kind==='metadata'?5*MINUTE:30*MINUTE)});
-        this.cacheBytes+=bytes.length;
+      if(cacheable&&generation===this.generation&&epoch===this.cacheEpoch){
+        const ttl=spec.kind==='preview'?7*DAY:new URL(spec.url).pathname.endsWith('/search')?15*MINUTE:DAY;
+        const now=this.clock.now();
+        this.cache.put(key,bytes,now+Math.min(ttl,spec.cacheMaxAgeMs??ttl),now);
       }
       return bytes;
     }).finally(()=>{this.queued--;if(this.pending.get(key)===work)this.pending.delete(key);});
