@@ -55,3 +55,7 @@ See [AGENTS.md](AGENTS.md), [architecture](docs/ARCHITECTURE.md) and [developmen
 ### Chicago provider
 
 In Settings → Artwork providers, select Art Institute of Chicago, save a contact email, enable the provider and save settings. Test connection explicitly, then select Chicago in Discover. No API key or account required. Chicago permits 843px previews and 1686px public-domain image downloads; the preparation studio can resize them for your display. Contact email is stored in the local database and sent in Chicago metadata API headers only. All cached data, artwork, collections and processing remain local.
+
+### Cleveland provider
+
+Select Cleveland Museum of Art in Settings, enable it and save settings, then test the connection and select Cleveland in Discover. No contact address, API key or account is required. The adapter verifies CC0 image eligibility, uses web JPEG previews and prefers print JPEG downloads within existing size limits. Artwork processing and storage remain local.
