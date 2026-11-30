@@ -166,6 +166,11 @@ export class MetClient {
     return { pages, result: pages[pages.length - 1] };
   }
 
+  async testConnection(): Promise<void> {
+    const result = await this.json(`${BASE}/v1.1/search?q=landscape&hasImages=true&offset=0&limit=1`, true);
+    if (!Number.isSafeInteger(result.total) || typeof result.total !== 'number' || result.total < 0) throw new MetError('Invalid search response');
+  }
+
   async preview(id: number): Promise<Buffer> {
     const artwork = await this.object(id);
     if (!artwork) throw new MetError('No verified public-domain image');
