@@ -19,6 +19,7 @@ function ProviderPanel({providerId,onChanged}:{providerId:string;onChanged:()=>v
   const base='/api/providers/'+encodeURIComponent(providerId);
   const [status,setStatus]=useState<Status|null>(null);
   const [settings,setSettings]=useState<ProviderSettings|null>(null);
+  const [email,setEmail]=useState('');
   const [cacheLimit,setCacheLimit]=useState(512);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -37,6 +38,11 @@ function ProviderPanel({providerId,onChanged}:{providerId:string;onChanged:()=>v
     {error&&<p className="message error" role="alert">{error}</p>}{notice&&<p className="message" role="status">{notice}</p>}
     {status&&settings?<div className="provider-card">
       <div className="section-head"><div><span className="eyebrow">MUSEUM · OPEN ACCESS</span><h2>{status.policy.name}</h2><p className="muted">{status.policy.rights} · No registration or API key required</p></div><span className="tag">{!status.settings.enabled?'Disabled':status.blocked?'Paused (HTTP 403)':status.cooldownUntil>Date.now()?'Cooling down':status.lastSuccess?'Enabled · connected previously':'Enabled · not tested'}</span></div>
+      {status.policy.contactRequired&&<form className="provider-fields" onSubmit={e=>{e.preventDefault();void run(async()=>{accept(await request<Status>(base+'/contact','PUT',{email}),false);setEmail('');onChanged();setNotice('Contact saved.');});}}>
+        <label>Contact email <input type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy} placeholder={status.configured?'Configured — enter a replacement':'Enter contact email'}/></label>
+        <p className="muted">Chicago requests a project name and contact email in its API headers. Stored locally and sent only to Chicago's metadata API; no account required.</p>
+        <div className="toolbar"><button disabled={busy||!email.trim()}>Save contact</button>{status.configured&&!status.settings.enabled&&<button type="button" disabled={busy} onClick={()=>void run(async()=>{accept(await request<Status>(base+'/contact','PUT',{email:''}),false);setEmail('');onChanged();setNotice('Contact removed.');})}>Remove contact</button>}</div>
+      </form>}
       <form onSubmit={e=>{e.preventDefault();void run(async()=>{accept(await request<Status>(base,'PUT',settings));onChanged();setNotice('Provider settings saved.');});}}>
         <fieldset disabled={busy} className="provider-fields">
           <label className="checkbox"><input type="checkbox" checked={settings.enabled} onChange={e=>change('enabled',e.target.checked)}/> Enable {status.policy.name}</label>
@@ -49,7 +55,7 @@ function ProviderPanel({providerId,onChanged}:{providerId:string;onChanged:()=>v
             <label>Image requests / minute<input type="number" min={1} max={status.policy.ceilings.imagesPerMinute} required value={settings.imagesPerMinute} onChange={e=>change('imagesPerMinute',Number(e.target.value))}/><small>App ceiling: {status.policy.ceilings.imagesPerMinute}</small></label>
           </div>
           <p className="muted">One upstream request at a time, at least {status.policy.minIntervalMs} ms between requests and {status.policy.imageIntervalMs/1000} seconds between images. All network requests count, including failed requests.</p>
-          <div className="toolbar"><button className="primary" disabled={!dirty||busy}>Save provider settings</button><button type="button" disabled={busy||dirty||!status.settings.enabled||status.blocked||status.cooldownUntil>Date.now()} onClick={()=>void run(async()=>{accept(await request<Status>(base+'/test','POST'));setNotice('Connection test succeeded.');})}>Test connection</button>{status.blocked&&<button type="button" disabled={busy||dirty} onClick={()=>{if(window.confirm('Resume only after reviewing the provider access issue. Continue?'))void run(async()=>{accept(await request<Status>(base+'/resume','POST'));setNotice('Access pause cleared.');});}}>Resume access</button>}</div>
+          <div className="toolbar"><button className="primary" disabled={!dirty||busy||(settings.enabled&&!status.configured)}>Save provider settings</button><button type="button" disabled={busy||dirty||!status.settings.enabled||status.blocked||status.cooldownUntil>Date.now()} onClick={()=>void run(async()=>{accept(await request<Status>(base+'/test','POST'));setNotice('Connection test succeeded.');})}>Test connection</button>{status.blocked&&<button type="button" disabled={busy||dirty} onClick={()=>{if(window.confirm('Resume only after reviewing the provider access issue. Continue?'))void run(async()=>{accept(await request<Status>(base+'/resume','POST'));setNotice('Access pause cleared.');});}}>Resume access</button>}</div>
         </fieldset>
       </form>
       <div className="section-head"><h3>Persistent cache</h3><small>Separate from saved artwork</small></div>
