@@ -27,7 +27,7 @@ export const SMITHSONIAN_POLICY={
   id:'smithsonian',name:'Smithsonian Open Access',authentication:'API key',rights:'CC0 media only',
   documentation:'https://edan.si.edu/openaccess/apidocs/',terms:'https://www.si.edu/openaccess/faq',
   reviewed:'2026-11-30',publishedLimit:'api.data.gov default 1000 requests/hour per key across services; service limits may differ',
-  ceilings:{perMinute:10,perDay:800,imagesPerMinute:8},minIntervalMs:6000,imageIntervalMs:7500,
+  ceilings:{perMinute:40,perDay:2000,imagesPerMinute:30},minIntervalMs:1500,imageIntervalMs:2000,metadataIntervalMs:4500,
   metadataHost:'api.si.edu',metadataPrefix:'/openaccess/api/v1.0/',imageHost:'ids.si.edu',imagePrefix:'/ids/',
   keyRequired:true,
 } as const;
@@ -43,7 +43,7 @@ export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
-export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string;contactRequired?:boolean;keyRequired?:boolean};
+export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string;contactRequired?:boolean;keyRequired?:boolean;metadataIntervalMs?:number};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
 const DAY=86_400_000, MINUTE=60_000, MAX_QUEUE=32;
@@ -63,7 +63,7 @@ export class ProviderGateway {
   constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db,credential:()=>string|null=()=>null,credentialSource:()=> 'external'|'stored'|'none'=()=>credential()?'external':'none'){this.credential=credential;this.credentialSource=credentialSource;this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
   get id(){return this.policy.id;}
   private migrateBudgets(){
-    const prior=this.policy.id==='met'?[120,1000,30]:['chicago','cleveland'].includes(this.policy.id)?[30,600,20]:null;
+    const prior=this.policy.id==='met'?[120,1000,30]:['chicago','cleveland'].includes(this.policy.id)?[30,600,20]:this.policy.id==='smithsonian'?[10,800,8]:null;
     if(!prior)return;
     // Apply once, and only to an unchanged complete legacy budget tuple.
     this.db.exec('BEGIN IMMEDIATE');
@@ -134,9 +134,9 @@ export class ProviderGateway {
       COALESCE(SUM(CASE WHEN at>? AND kind!='metadata' THEN 1 ELSE 0 END),0) AS imagesMinute,
       COALESCE(SUM(CASE WHEN kind='download' THEN 1 ELSE 0 END),0) AS downloads,
       COALESCE(SUM(CASE WHEN kind!='metadata' THEN bytes ELSE 0 END),0) AS imageBytes,
-      MAX(at) AS lastRequest, MAX(CASE WHEN kind!='metadata' THEN at END) AS lastImage
+      MAX(at) AS lastRequest, MAX(CASE WHEN kind!='metadata' THEN at END) AS lastImage, MAX(CASE WHEN kind='metadata' THEN at END) AS lastMetadata
       FROM provider_requests WHERE provider_id=?`).get(now-MINUTE,now-MINUTE,this.policy.id)!;
-    return {daily:Number(r.daily),minute:Number(r.minute),imagesMinute:Number(r.imagesMinute),downloads:Number(r.downloads),imageBytes:Number(r.imageBytes),lastRequest:r.lastRequest===null?null:Number(r.lastRequest),lastImage:r.lastImage===null?null:Number(r.lastImage)};
+    return {daily:Number(r.daily),minute:Number(r.minute),imagesMinute:Number(r.imagesMinute),downloads:Number(r.downloads),imageBytes:Number(r.imageBytes),lastRequest:r.lastRequest===null?null:Number(r.lastRequest),lastImage:r.lastImage===null?null:Number(r.lastImage),lastMetadata:r.lastMetadata===null?null:Number(r.lastMetadata)};
   }
   status(){
     const now=this.clock.now(),r=this.row();
@@ -165,7 +165,7 @@ export class ProviderGateway {
       if(u.daily>=s.perDay)throw new ProviderError('Daily provider budget exhausted (rolling 24 hours)');
       if(u.minute>=s.perMinute)throw new ProviderError('Minute provider budget exhausted; try again later');
       if(spec.kind!=='metadata'&&u.imagesMinute>=s.imagesPerMinute)throw new ProviderError('Image request budget exhausted; try again later');
-      const wait=Math.max(0,(u.lastRequest===null?0:u.lastRequest+this.policy.minIntervalMs-now),spec.kind==='metadata'||u.lastImage===null?0:u.lastImage+this.policy.imageIntervalMs-now);
+      const wait=Math.max(0,(u.lastRequest===null?0:u.lastRequest+this.policy.minIntervalMs-now),spec.kind==='metadata'||u.lastImage===null?0:u.lastImage+this.policy.imageIntervalMs-now,spec.kind==='metadata'&&u.lastMetadata!==null?u.lastMetadata+(this.policy.metadataIntervalMs??0)-now:0);
       if(wait>0){await this.clock.sleep(wait);continue;}
       if(spec.fresh)this.cache.delete(spec.kind+':'+spec.url);
       // Reserve before network I/O. Count failed requests too.
@@ -189,6 +189,8 @@ export class ProviderGateway {
       }
     }
   }
+  // Read an existing cached metadata response without dispatching upstream or extending its TTL.
+  cachedMetadata=(url:string):Buffer|null=>{this.validate({url,kind:'metadata'});this.check();return this.cache.get('metadata:'+url,this.clock.now());};
   request:ProviderTransport=async(spec,send)=>{
     this.validate(spec);this.check();
     const key=spec.kind+':'+spec.url;
