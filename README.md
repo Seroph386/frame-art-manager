@@ -1,6 +1,6 @@
 # Frame Art Manager
 
-Local-first decorative artwork management for Samsung Frame TVs.
+Self-hosted artwork curation, preparation and asset distribution for digital displays. Samsung Frame is the first compatibility target; Home Assistant and other consumers can eventually retrieve approved artwork without the library implementing device-specific control. Standalone local use remains supported.
 
 ## TypeScript migration preview
 
