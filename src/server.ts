@@ -15,7 +15,7 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
     const origin = req.headers.origin;
     if (origin && origin !== 'http://' + host) return reply.code(403).send({ error: 'Cross-origin request rejected' });
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
-      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' https://images.metmuseum.org; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: https://images.metmuseum.org; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   });
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
@@ -58,7 +58,12 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
   });
   app.get('/api/preparation/profiles', async () => ({ presets: PRESETS, defaults: DEFAULT_RECIPE, maxBytes: TARGET_BYTES }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/derivatives', async req => ({ items: library.derivatives(req.params.id) }));
-  app.post<{ Params: { id: string }; Body: unknown }>('/api/artwork/:id/prepare', { bodyLimit: 4096 }, async req => library.prepare(req.params.id, req.body));
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/artwork/:id/prepare/preview', { bodyLimit: 4096 }, async (req, reply) => {
+    const preview = await library.preview(req.params.id, req.body);
+    return reply.header('Cache-Control', 'no-store').header('X-Preparation-Metadata', JSON.stringify(preview.details)).type('image/jpeg').send(preview.bytes);
+  });
+  app.post<{ Params: { id: string }; Body: { recipe?: unknown; sha256?: string } }>('/api/artwork/:id/prepare', { bodyLimit: 4096 }, async req => library.prepare(req.params.id, req.body?.recipe, req.body?.sha256));
+  app.delete<{ Params: { id: string } }>('/api/derivatives/:id', async req => library.deleteDraft(req.params.id));
   app.get<{ Params: { id: string } }>('/api/derivatives/:id/preview', async (req, reply) => {
     const result = library.preparedImage(req.params.id);
     if (!result) return reply.code(404).send({ error: 'Derivative not found' });
