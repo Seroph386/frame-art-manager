@@ -118,3 +118,63 @@ test('settings API, same-origin preview, local deduplication and disabled discov
   assert.equal(calls,before);
   const reopened=new Library(root);try{assert.equal(reopened.provider.settings().enabled,false);assert.equal(reopened.provider.status().usage.daily,before);}finally{reopened.close();}
 });
+
+test('persistent cache survives database reopen with distinct search, metadata and preview TTLs',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'provider-cache-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const db=new DatabaseSync(join(root,'requests.sqlite3'));db.exec(PROVIDER_SCHEMA);
+  t.after(()=>db.close());
+  const path=join(root,'cache.sqlite3');
+  let now=1_800_000_000_000;
+  const clock={now:()=>now,sleep:async(ms:number)=>{now+=ms;}};
+  let cacheDb=new DatabaseSync(path);
+  let gateway=new ProviderGateway(db,MET_POLICY,clock,cacheDb);
+  let calls=0;
+  const send=async()=>{calls++;return Buffer.from('response');};
+  const search={url:'https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=lake',kind:'metadata' as const};
+  await gateway.request(search,send);await gateway.request(metadata(1),send);await gateway.request(image,send);
+  assert.equal(calls,3);
+  cacheDb.close();cacheDb=new DatabaseSync(path);
+  t.after(()=>cacheDb.close());
+  gateway=new ProviderGateway(db,MET_POLICY,clock,cacheDb);
+  await gateway.request(search,send);await gateway.request(metadata(1),send);await gateway.request(image,send);
+  assert.equal(calls,3);assert.equal(gateway.status().cacheHits,3);
+  now+=16*60_000;
+  await gateway.request(search,send);await gateway.request(metadata(1),send);await gateway.request(image,send);
+  assert.equal(calls,4);
+  now+=24*60*60_000;
+  await gateway.request(metadata(1),send);await gateway.request(image,send);
+  assert.equal(calls,5);
+  now+=7*24*60*60_000;await gateway.request(image,send);
+  assert.equal(calls,6);
+});
+test('cache limits evict LRU data; zero and clear preserve request accounting',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  gateway.configureCache({limitMiB:1});
+  const send=async()=>Buffer.alloc(600*1024,1);
+  await gateway.request(metadata(1),send);
+  await gateway.request(metadata(2),send);
+  assert.equal(gateway.status().cache.entries,1);
+  assert.equal(gateway.status().cache.bytes,600*1024);
+  await gateway.request(metadata(2),send);
+  assert.equal(gateway.status().usage.daily,2);
+  await gateway.request(metadata(1),send);
+  assert.equal(gateway.status().usage.daily,3);
+  assert.throws(()=>gateway.configureCache({limitMiB:2049}),/Cache limit/);
+  gateway.clearCache();assert.equal(gateway.status().cache.entries,0);
+  gateway.configureCache({limitMiB:0});await gateway.request(metadata(1),send);await gateway.request(metadata(1),send);
+  assert.equal(gateway.status().cache.entries,0);
+  assert.equal(gateway.status().usage.daily,5);
+});
+test('upstream cache directives can prevent or shorten persistent caching',async t=>{
+  const {db,gateway,advance}=setup();t.after(()=>db.close());
+  let calls=0;
+  const met=new MetClient(async url=>{
+    calls++;
+    const id=Number(String(url).split('/').at(-1));
+    return Response.json({objectID:id,isPublicDomain:true,primaryImage:image.url},{headers:{'Cache-Control':id===1?'no-store':'max-age=60','Age':'30'}});
+  },gateway.request);
+  await met.object(1);await met.object(1);assert.equal(calls,2);
+  await met.object(2);await met.object(2);assert.equal(calls,3);
+  advance(31_000);await met.object(2);assert.equal(calls,4);
+});
