@@ -9,11 +9,11 @@ import {parseRecipe,TARGET_BYTES} from './preparation.ts';
 export class BackupError extends Error {}
 const ID=/^[0-9a-f]{64}$/;
 const BUNDLE=/^backup-[0-9a-f-]{36}$/;
-const MAX_CATALOG=1024*1024*1024;
-const MAX_MANIFEST=32*1024*1024;
+export const MAX_CATALOG=1024*1024*1024;
+export const MAX_MANIFEST=32*1024*1024;
 const MAX_ENTRIES=100000;
 const TABLES=['artwork','met_imports','derivatives','collections','collection_members','provider_settings','provider_policy_revisions','provider_contacts','provider_requests','provider_imports','asset_tokens'];
-type Entry={path:string;bytes:number;sha256:string};
+export type Entry={path:string;bytes:number;sha256:string};
 type CachePreference={providerId:string;limitMiB:number};
 export type BackupManifest={format:'frame-art-manager-backup';version:1;createdAt:string;files:Entry[];cachePreferences:CachePreference[]};
 export type BackupSummary={id:string;createdAt:string;originals:number;derivatives:number;bytes:number};
@@ -52,7 +52,7 @@ function readSmall(path:string,max:number){
   }finally{closeSync(fd);}
 }
 // Copy and hash in bounded chunks; never collect artwork or a database in one giant buffer.
-function transfer(root:string,entry:Expected,destination?:string):Entry{
+export function transfer(root:string,entry:Expected,destination?:string):Entry{
   const {fd,size}=regular(join(root,entry.path),entry.max);
   let out:number|undefined;
   try{
@@ -74,7 +74,7 @@ function transfer(root:string,entry:Expected,destination?:string):Entry{
     return {path:entry.path,bytes:total,sha256};
   }finally{closeSync(fd);if(out!==undefined)closeSync(out);}
 }
-function database(root:string,name:string){
+export function database(root:string,name:string){
   const path=checked(join(root,name));
   for(const suffix of ['', '-wal','-shm','-journal']){
     try{const info=lstatSync(checked(path+suffix));if(!info.isFile())throw new BackupError('Unsafe database file');}
@@ -125,8 +125,8 @@ function summary(root:string,m:BackupManifest):BackupSummary{
   return {id:root.split(sep).at(-1)!,createdAt:m.createdAt,originals:m.files.filter(f=>f.path.startsWith('originals/')).length,
     derivatives:m.files.filter(f=>f.path.startsWith('prepared/')).length,bytes:m.files.reduce((n,f)=>n+f.bytes,0)};
 }
-function manifest(root:string):BackupManifest{
-  const m=JSON.parse(readSmall(join(root,'manifest.json'),MAX_MANIFEST).toString('utf8'));
+export function parseManifest(input:unknown):BackupManifest{
+  const m=input as BackupManifest;
   if(!m||m.format!=='frame-art-manager-backup'||m.version!==1||typeof m.createdAt!=='string'||!Number.isFinite(Date.parse(m.createdAt))||!Array.isArray(m.files)||m.files.length<1||m.files.length>MAX_ENTRIES)throw new BackupError('Invalid or unsupported backup manifest');
   const seen=new Set<string>();
   for(const f of m.files){
@@ -136,13 +136,14 @@ function manifest(root:string):BackupManifest{
   m.cachePreferences=preferences(m.cachePreferences);
   return m;
 }
+export function manifest(root:string):BackupManifest{return parseManifest(JSON.parse(readSmall(join(root,'manifest.json'),MAX_MANIFEST).toString('utf8')));}
 function assertNoSidecars(root:string){
   for(const suffix of ['-wal','-shm','-journal']){
     try{lstatSync(checked(join(root,'catalog.sqlite3'+suffix)));throw new BackupError('Backup catalog must not contain SQLite sidecars');}
     catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
   }
 }
-function verified(root:string){
+export function verified(root:string){
   root=directory(root);
   const m=manifest(root);
   const byPath=new Map(m.files.map(f=>[f.path,f]));
