@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export COMPOSE_PROJECT_NAME=fam-ci
+export COMPOSE_PROJECT_NAME="fam-ci-${GITHUB_RUN_ID:-local}-$"
 export FRAME_ART_IMAGE=frame-art-manager:ci
 export FRAME_ART_HOST_BIND=127.0.0.1
 export FRAME_ART_ASSET_HOST_BIND=127.0.0.1
@@ -27,7 +27,7 @@ curl -fsS -H "Authorization: Bearer $token" "$assets/api/v1/assets" | jq -e '.it
 test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$assets/api/artwork")" = 404
 docker compose restart
 for attempt in $(seq 1 30); do
-  if curl -fsS "$admin/healthz" >/dev/null; then break; fi
+  if curl -fsS "$admin/healthz" >/dev/null && curl -fsS -H "Authorization: Bearer $token" "$assets/api/v1/assets" >/dev/null; then break; fi
   sleep 1
 done
 curl -fsS -H "Authorization: Bearer $token" "$assets/api/v1/assets" | jq -e '.items==[]'
