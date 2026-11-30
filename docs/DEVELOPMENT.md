@@ -30,6 +30,7 @@ Use configurable HA destinations and independently keyed TV upload mappings. Val
 - Use temporary directories and synthetic artwork fixtures, not personal images.
 - Run `npm test` on every push and pull request through GitHub Actions on Node 22 and 24. Inspect results for the commit under review; do not treat a queued or unavailable run as passing.
 - Add strict type checking, dependency installation via npm ci once a lockfile exists, and build verification as the application gains these components. Add integration tests for the API, browser tests and Docker build checks when those layers exist.
+- Audit the complete npm lockfile and production dependencies on every CI run; high and critical findings fail CI. Resolve affected packages with targeted upgrades and regenerate the lockfile deliberately, never use an unreviewed force fix. Run type checks, builds and regression tests after upgrades.
 - Live public API smoke checks are separate and manually invoked; an external outage should not block offline tests. No live device tests or deployment in CI until separately approved.
 - Report exact test commands and results, including skipped or unavailable checks.
 
