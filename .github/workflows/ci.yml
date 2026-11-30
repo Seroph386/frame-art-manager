@@ -27,25 +27,11 @@ jobs:
         run: |
           node --version
           npm --version
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
-      - name: Capture initial lockfile for review
-        if: matrix.node == '24'
-        run: |
-          if ! git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
-            node -e 'const lock=JSON.stringify(JSON.parse(require("node:fs").readFileSync("package-lock.json","utf8"))); for(let i=0;i<lock.length;i+=3000) console.log("LOCKFILE_CHUNK:"+JSON.stringify(lock.slice(i,i+3000)))'
-          fi
+      - name: Install locked dependencies
+        run: npm ci
       - name: Strict TypeScript check
         run: npm run typecheck
       - name: Build browser application
         run: npm run build
       - name: Run offline unit and API integration tests
         run: npm test
-      - name: Retain generated lockfile for migration review
-        if: matrix.node == '24'
-        uses: actions/upload-artifact@v4
-        with:
-          name: npm-lockfile
-          path: package-lock.json
-          retention-days: 7
