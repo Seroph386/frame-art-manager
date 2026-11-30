@@ -78,6 +78,7 @@ export class Library {
   private preparing = false;
   readonly collections: Collections;
   readonly provider: ProviderGateway;
+  private readonly cacheDb: DatabaseSync;
   constructor(root: string) {
     const folder = directory(root);
     this.originals = directory(join(folder, 'originals'));
@@ -100,7 +101,16 @@ export class Library {
       this.db.exec(COLLECTION_SCHEMA);
       this.collections = new Collections(this.db);
       this.db.exec(PROVIDER_SCHEMA);
-      this.provider = new ProviderGateway(this.db);
+      const cachePath = checked(join(folder, 'provider-cache.sqlite3'), true);
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        try { if (!lstatSync(checked(cachePath + suffix)).isFile()) throw new LibraryError('Invalid cache file'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      this.cacheDb = new DatabaseSync(cachePath);
+      try {
+        this.cacheDb.exec('PRAGMA trusted_schema=OFF; PRAGMA auto_vacuum=FULL;');
+        this.provider = new ProviderGateway(this.db, undefined, undefined, this.cacheDb);
+      } catch (error) { this.cacheDb.close(); throw error; }
     } catch (error) { this.db.close(); throw error; }
   }
   list(): CatalogArtwork[] {
@@ -271,5 +281,5 @@ export class Library {
   collectionAssets(id: string): Derivative[] {
     return this.collections.approvedRows(id).map(row => this.derivativeRow(row));
   }
-  close() { this.db.close(); }
+  close() { this.cacheDb.close(); this.db.close(); }
 }
