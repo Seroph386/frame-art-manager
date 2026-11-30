@@ -31,6 +31,8 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   });
   app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:[library.provider.status()]}));
   app.put<{Body:unknown}>('/api/providers/met', {bodyLimit:4096}, async req=>library.provider.update(req.body));
+  app.put<{Body:unknown}>('/api/providers/met/cache', {bodyLimit:1024}, async req=>library.provider.configureCache(req.body));
+  app.delete('/api/providers/met/cache', async ()=>library.provider.clearCache());
   app.post('/api/providers/met/resume', async ()=>library.provider.resume());
   app.post('/api/providers/met/test', async ()=>{ library.provider.assertEnabled(); await museum.testConnection(); return library.provider.status(); });
   app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
