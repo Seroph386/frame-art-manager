@@ -75,3 +75,7 @@ Create read-only consumer tokens under Settings → External artwork access. The
 ### Docker and trusted LAN deployment
 
 Run `docker compose up --build -d --wait` from the TypeScript checkout. The default publishes only loopback ports 8080 and 8081, runs as a non-root user, and persists the library in a named volume. Dedicated bind-mounted storage, explicit LAN origins and optional local username/password authentication are available via configuration and Compose overlays. Consumer tokens remain mandatory. See [Docker deployment](docs/DEPLOYMENT.md) before opening private-network access. CI builds and smoke-tests the container; an explicit workflow dispatch can publish a commit-tagged GHCR preview after checks pass. No automatic deployment or public-internet access.
+
+### Backup and restore
+
+Use Settings → Backup and restore to create, verify and download portable library backups, or upload a backup and review collisions before merging it into the existing library. No command line is required. The app preserves current-only records, reuses identical image bytes and creates a pre-restore recovery backup. Keep downloaded copies outside the application volume. See [backup and restore](docs/BACKUP-RESTORE.md) for collision rules and limitations.
