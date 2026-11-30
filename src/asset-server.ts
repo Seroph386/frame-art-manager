@@ -34,7 +34,7 @@ function assetQuery(input:unknown,collection?:string){
 /** Separate read-only HTTP origin. Bind only to loopback; terminate TLS in a trusted local proxy. */
 export function createAssetServer(library:Library){
   const app=Fastify({logger:false,bodyLimit:1024,requestTimeout:15000,connectionTimeout:15000,keepAliveTimeout:5000,exposeHeadRoutes:false});
-  let windowStart=Date.now(),requests=0,thumbnails=0;
+  let windowStart=Date.now(),requests=0,thumbnails=0,active=0;
   app.addHook('onRequest',async(req,reply)=>{
     reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
     const now=Date.now();
@@ -43,6 +43,8 @@ export function createAssetServer(library:Library){
     if(req.headers.origin)return reply.code(403).send({error:'Cross-origin requests are not supported'});
     if(!library.assetTokens.accepts(req.headers.authorization))return reply.header('WWW-Authenticate','Bearer realm="Frame Art Manager"').code(401).send({error:'Valid asset token required'});
     if(req.method!=='GET')return reply.code(405).send({error:'Read-only asset service'});
+    if(active>=8)return reply.header('Retry-After','1').code(429).send({error:'Asset service busy'});
+    active++;reply.raw.once('close',()=>{active--;});
   });
   app.setErrorHandler((error,_req,reply)=>{
     if(error instanceof QueryError)return reply.code(400).send({error:error.message});
