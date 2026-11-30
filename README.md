@@ -67,3 +67,7 @@ Discover searches all enabled sources by default. Expand Search sources to selec
 ### Provider settings
 
 Settings lists all sources and their last-known status in a compact overview. Expand a provider to enable or disable it, configure its contact if required, or test connectivity. Request limits, cache storage, usage statistics and API policy have separate expandable sections. Refresh status updates local counters without making museum requests. The cache overview is the sum of provider payload budgets, not actual SQLite disk usage.
+
+### Approved asset hosting
+
+Create read-only consumer tokens under Settings → External artwork access. The separate consumer service is disabled by default; run `FRAME_ART_ASSET_PORT=8081 npm start` to enable it on loopback. Use a trusted HTTPS reverse proxy to expose only that port to intended remote consumers, never the administration UI. All approved derivatives are in scope, including approved personal imports. See [the v1 asset API contract](docs/ASSET-API.md) for pagination, filters, thumbnails, authentication and security limitations.
