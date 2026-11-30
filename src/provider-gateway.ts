@@ -190,7 +190,7 @@ export class ProviderGateway {
     }
   }
   // Read an existing cached metadata response without dispatching upstream or extending its TTL.
-  cachedMetadata=(url:string):Buffer|null=>{this.validate({url,kind:'metadata'});this.check();return this.cache.get('metadata:'+url,this.clock.now());};
+  cachedMetadata=(url:string):Buffer|null=>{this.validate({url,kind:'metadata'});this.check();const hit=this.cache.get('metadata:'+url,this.clock.now());if(hit)this.cacheHits++;return hit;};
   request:ProviderTransport=async(spec,send)=>{
     this.validate(spec);this.check();
     const key=spec.kind+':'+spec.url;
