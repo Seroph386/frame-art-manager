@@ -23,6 +23,14 @@ export const CLEVELAND_POLICY = {
   ceilings:{perMinute:60,perDay:2000,imagesPerMinute:40},minIntervalMs:1000,imageIntervalMs:1500,
   metadataHost:'openaccess-api.clevelandart.org',metadataPrefix:'/api/artworks',imageHost:'openaccess-cdn.clevelandart.org',imagePrefix:'/',
 } as const;
+export const SMITHSONIAN_POLICY={
+  id:'smithsonian',name:'Smithsonian Open Access',authentication:'API key',rights:'CC0 media only',
+  documentation:'https://edan.si.edu/openaccess/apidocs/',terms:'https://www.si.edu/openaccess/faq',
+  reviewed:'2026-11-30',publishedLimit:'api.data.gov default 1000 requests/hour per key across services; service limits may differ',
+  ceilings:{perMinute:10,perDay:800,imagesPerMinute:8},minIntervalMs:6000,imageIntervalMs:7500,
+  metadataHost:'api.si.edu',metadataPrefix:'/openaccess/api/v1.0/',imageHost:'ids.si.edu',imagePrefix:'/ids/',
+  keyRequired:true,
+} as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
 export type RequestKind = 'metadata'|'preview'|'download';
 export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number };
@@ -35,7 +43,7 @@ export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
-export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string;contactRequired?:boolean};
+export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string;contactRequired?:boolean;keyRequired?:boolean};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
 const DAY=86_400_000, MINUTE=60_000, MAX_QUEUE=32;
@@ -44,13 +52,14 @@ export class ProviderGateway {
   private readonly policy:Policy;
   private readonly clock:Clock;
   private readonly cache:ProviderCache;
+  private readonly credential:()=>string|null;
   private cacheEpoch=0;
   private cacheHits=0;
   private pending=new Map<string,Promise<Buffer>>();
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
-  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
+  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db,credential:()=>string|null=()=>null){this.credential=credential;this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
   get id(){return this.policy.id;}
   private migrateBudgets(){
     const prior=this.policy.id==='met'?[120,1000,30]:['chicago','cleveland'].includes(this.policy.id)?[30,600,20]:null;
@@ -97,6 +106,7 @@ export class ProviderGateway {
     const s=input as Record<string,unknown>;
     const within=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isInteger(v)&&v>=1&&v<=max;
     if(typeof s.enabled!=='boolean'||!within(s.perMinute,this.policy.ceilings.perMinute)||!within(s.perDay,this.policy.ceilings.perDay)||!within(s.imagesPerMinute,this.policy.ceilings.imagesPerMinute))throw new ProviderError('Limits must be positive integers within application ceilings');
+    if(s.enabled&&this.policy.keyRequired&&!this.credential())throw new ProviderError('Configure a provider API key before enabling');
     if(s.enabled&&this.policy.contactRequired&&!this.contact())throw new ProviderError('Configure a contact email before enabling this provider');
     const prior=this.settings();
     this.db.prepare('UPDATE provider_settings SET enabled=?,per_minute=?,per_day=?,images_per_minute=? WHERE id=?').run(s.enabled?1:0,s.perMinute,s.perDay,s.imagesPerMinute,this.policy.id);
@@ -129,9 +139,9 @@ export class ProviderGateway {
   status(){
     const now=this.clock.now(),r=this.row();
     const cache=this.cache.stats(now);
-    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,configured:!this.policy.contactRequired||!!this.contact(),queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
+    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,configured:(!this.policy.contactRequired||!!this.contact())&&(!this.policy.keyRequired||!!this.credential()),queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
   }
-  assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');if(this.policy.contactRequired&&!this.contact())throw new ProviderError('Provider contact email is not configured');}
+  assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');if(this.policy.keyRequired&&!this.credential())throw new ProviderError('Provider API key is not configured');if(this.policy.contactRequired&&!this.contact())throw new ProviderError('Provider contact email is not configured');}
   private check(){
     this.assertEnabled();
     const r=this.row(),now=this.clock.now();
