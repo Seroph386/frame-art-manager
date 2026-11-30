@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MET_POLICY, CHICAGO_POLICY, CLEVELAND_POLICY, PROVIDER_SCHEMA, ProviderGateway } from '../src/provider-gateway.ts';
+import { MET_POLICY, CHICAGO_POLICY, CLEVELAND_POLICY, PROVIDER_SCHEMA, ProviderGateway, withPreviewSignal } from '../src/provider-gateway.ts';
 import { MetClient, MetError } from '../src/met.ts';
 import { Library } from '../src/library.ts';
 import { createServer } from '../src/server.ts';
@@ -195,4 +195,45 @@ test('budget revision upgrades untouched legacy defaults once and preserves cust
   assert.deepEqual(cleveland.settings(),{enabled:true,...CLEVELAND_POLICY.ceilings});
   met.update({enabled:true,perMinute:120,perDay:1000,imagesPerMinute:30});
   assert.deepEqual(new ProviderGateway(db,MET_POLICY).settings(),{enabled:true,perMinute:120,perDay:1000,imagesPerMinute:30});
+});
+
+test('Met discovery uses one ID search and one metadata lookup per result; previews reuse verified cached records',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  let searches=0,objects=0,images=0;
+  const met=new MetClient(async input=>{
+    const url=new URL(String(input));
+    if(url.host==='images.metmuseum.org'){images++;return new Response('image');}
+    if(url.pathname.endsWith('/search')){searches++;return Response.json({total:2,objectIDs:[1,2]});}
+    objects++;const id=Number(url.pathname.split('/').at(-1));
+    return Response.json({objectID:id,isPublicDomain:true,primaryImage:'https://images.metmuseum.org/'+id+'.jpg',primaryImageSmall:'https://images.metmuseum.org/'+id+'-small.jpg'});
+  },gateway.request);
+  await met.search('landscape',0,false);
+  await Promise.all([met.preview(1),met.preview(2),met.preview(1)]);
+  assert.deepEqual([searches,objects,images],[1,2,2]);
+  await met.search('landscape',0,false);await met.preview(2);
+  assert.deepEqual([searches,objects,images],[1,2,2]);
+  await met.download(1);
+  assert.deepEqual([searches,objects,images],[1,3,3]);
+});
+test('abandoned previews never reserve upstream quota, while a shared live subscriber retains its request',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  let finish!:()=>void;
+  const gate=new Promise<void>(resolve=>{finish=resolve;});
+  const started:number[]=[];
+  const send=(id:number)=>async()=>{started.push(id);if(id===1)await gate;return Buffer.from('ok');};
+  const first=gateway.request(metadata(1),send(1));
+  const abandoned=new AbortController(),shared=new AbortController(),live=new AbortController();
+  const obsolete=withPreviewSignal(abandoned.signal,()=>gateway.request(metadata(2),send(2)));
+  const rejected=assert.rejects(obsolete,/no longer requested/);
+  const sharedWork=withPreviewSignal(shared.signal,()=>gateway.request(metadata(3),send(3)));
+  const liveWork=withPreviewSignal(live.signal,()=>gateway.request(metadata(3),send(3)));
+  abandoned.abort();shared.abort();finish();
+  await Promise.all([first,rejected,sharedWork,liveWork]);
+  assert.deepEqual(started,[1,3]);
+  assert.equal(gateway.status().usage.daily,2);
+  // A disconnected preview cannot initiate its subsequent image request.
+  await assert.rejects(withPreviewSignal(abandoned.signal,()=>gateway.request(image,send(4))),/no longer requested/);
+  assert.deepEqual(started,[1,3]);
+  await gateway.request(metadata(2),send(2));
+  assert.deepEqual(started,[1,3,2]);
 });
