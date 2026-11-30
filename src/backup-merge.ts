@@ -7,7 +7,7 @@ import {BackupError,verified,database,transfer,createManagedBackup} from './back
 import {MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY} from './provider-gateway.ts';
 
 type Row=Record<string,any>;
-type Choice='current'|'backup';
+type Choice='current'|'backup'|'merge';
 type Conflict={id:string;kind:string;label:string;current:string;backup:string};
 type Catalog={artwork:Row[];derivatives:Row[];collections:Row[];collection_members:Row[];provider_settings:Row[];provider_contacts:Row[];provider_policy_revisions:Row[];asset_tokens:Row[];provider_imports:Row[];met_imports:Row[]};
 const tables=['artwork','derivatives','collections','collection_members','provider_settings','provider_contacts','provider_policy_revisions','asset_tokens','provider_imports','met_imports'] as const;
@@ -104,7 +104,7 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
   const p=prepare(source,bundle);
   if(data.planId!==p.planId)throw new BackupError('Library or backup changed; preview restore again');
   const choices=data.choices as Record<string,Choice>;
-  if(Object.keys(choices).length!==p.conflicts.length||p.conflicts.some(c=>!['current','backup'].includes(choices[c.id])))throw new BackupError('Resolve every collision before restoring');
+  if(Object.keys(choices).length!==p.conflicts.length||p.conflicts.some(c=>!['current','backup',...(c.kind==='Collection'?['merge']:[])].includes(choices[c.id])))throw new BackupError('Resolve every collision before restoring');
   const take=(kind:string,id:string)=>choices[kind+':'+id]!=='current';
   // A complete verified recovery point is required before any library mutation.
   const recovery=createManagedBackup(source);
@@ -132,7 +132,11 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
     db.exec("DELETE FROM met_imports; INSERT INTO met_imports SELECT CAST(object_id AS INTEGER),artwork_id,source_url,object_date FROM provider_imports WHERE provider_id='met'");
     const allCollections=map(current.collections.map(r=>({...r})));
     const changed=new Set<string>();
-    for(const r of incoming.collections)if(take('Collection',r.id)){allCollections.set(r.id,{...r});changed.add(r.id);}
+    for(const r of incoming.collections)if(take('Collection',r.id)){
+      // Merge retains current metadata and unions memberships for the same stable ID.
+      if(choices['Collection:'+r.id]!=='merge')allCollections.set(r.id,{...r});
+      changed.add(r.id);
+    }
     // Resolve name collisions without deleting either stable collection ID.
     const reserved=new Set([...allCollections.values()].map(r=>asciiName(r.name)));
     const rename=(r:Row)=>{
@@ -155,7 +159,8 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
     for(const r of allCollections.values())insert(db,'collections',r,['id','name','description'],'id');
     for(const id of changed){
       db.prepare('DELETE FROM collection_members WHERE collection_id=?').run(id);
-      for(const art of members(incoming,id))db.prepare('INSERT INTO collection_members VALUES(?,?)').run(id,art);
+      const selected=choices['Collection:'+id]==='merge'?[...new Set([...members(current,id),...members(incoming,id)])]:members(incoming,id);
+      for(const art of selected)db.prepare('INSERT INTO collection_members VALUES(?,?)').run(id,art);
     }
     const settings=map(current.provider_settings);
     for(const r of incoming.provider_settings){
