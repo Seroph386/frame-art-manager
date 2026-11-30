@@ -4,8 +4,8 @@ import { join, isAbsolute, parse, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
-import type { Artwork } from './met.ts';
-import { ProviderGateway, PROVIDER_SCHEMA } from './provider-gateway.ts';
+import type { ProviderArtwork as Artwork } from './providers.ts';
+import { ProviderGateway, PROVIDER_SCHEMA, type Policy } from './provider-gateway.ts';
 import { Collections, COLLECTION_SCHEMA } from './collections.ts';
 import { prepareImage, parseRecipe, PreparationError, type Derivative, type Preview } from './preparation.ts';
 
@@ -69,7 +69,7 @@ export async function validateImage(bytes: Buffer) {
   } catch { throw new LibraryError('Invalid, damaged or unsupported PNG/JPEG image'); }
 }
 
-type ImportMetadata = { title: string; artist: string; source: 'personal' | 'generated' | 'met'; license: string };
+type ImportMetadata = { title: string; artist: string; source: string; license: string };
 
 export class Library {
   private readonly db: DatabaseSync;
@@ -101,6 +101,8 @@ export class Library {
       this.db.exec(COLLECTION_SCHEMA);
       this.collections = new Collections(this.db);
       this.db.exec(PROVIDER_SCHEMA);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS provider_imports (provider_id TEXT NOT NULL, object_id TEXT NOT NULL, artwork_id TEXT NOT NULL REFERENCES artwork(id), source_url TEXT NOT NULL, object_date TEXT NOT NULL, license TEXT NOT NULL, PRIMARY KEY(provider_id,object_id));
+        INSERT OR IGNORE INTO provider_imports SELECT 'met',CAST(object_id AS TEXT),artwork_id,source_url,object_date,'CC0' FROM met_imports;`);
       const cachePath = checked(join(folder, 'provider-cache.sqlite3'), true);
       for (const suffix of ['', '-wal', '-shm', '-journal']) {
         try { if (!lstatSync(checked(cachePath + suffix)).isFile()) throw new LibraryError('Invalid cache file'); }
@@ -112,6 +114,12 @@ export class Library {
         this.provider = new ProviderGateway(this.db, undefined, undefined, this.cacheDb);
       } catch (error) { this.cacheDb.close(); throw error; }
     } catch (error) { this.db.close(); throw error; }
+  }
+  createProviderGateway(policy:Policy){return new ProviderGateway(this.db,policy,undefined,this.cacheDb);}
+  providerImports(){return this.db.prepare('SELECT provider_id,object_id,artwork_id,source_url,object_date,license FROM provider_imports ORDER BY provider_id,object_id').all() as {provider_id:string;object_id:string;artwork_id:string;source_url:string;object_date:string;license:string}[];}
+  savedProvider(provider:string,id:number):CatalogArtwork|null {
+    const row=this.db.prepare('SELECT artwork_id FROM provider_imports WHERE provider_id=? AND object_id=?').get(provider,String(id));
+    return row?this.original(String(row.artwork_id))?.artwork??null:null;
   }
   list(): CatalogArtwork[] {
     return this.db.prepare('SELECT * FROM artwork ORDER BY title, id').all() as CatalogArtwork[];
@@ -137,7 +145,7 @@ export class Library {
   async add(bytes: Buffer, metadata: ImportMetadata, met?: Artwork): Promise<CatalogArtwork> {
     const title = metadata.title.trim();
     if (!title || title.length > 500 || metadata.artist.length > 500 || metadata.license.length > 500 ||
-      !['personal', 'generated', 'met'].includes(metadata.source) || (metadata.source === 'met') !== Boolean(met)) throw new LibraryError('Invalid artwork metadata');
+      (met ? !/^[a-z][a-z0-9-]{0,39}$/.test(metadata.source)||['personal','generated'].includes(metadata.source) : !['personal','generated'].includes(metadata.source))) throw new LibraryError('Invalid artwork metadata');
     if (met && (met.license !== 'CC0' || metadata.license !== 'CC0' || !Number.isSafeInteger(met.objectId) || met.objectId < 1)) throw new LibraryError('Invalid museum provenance');
     const { format, width, height } = await validateImage(bytes);
     const id = createHash('sha256').update(bytes).digest('hex');
@@ -146,7 +154,7 @@ export class Library {
     let created = false;
     try {
       if (met) {
-        const saved = this.db.prepare('SELECT artwork_id FROM met_imports WHERE object_id = ?').get(met.objectId);
+        const saved = this.db.prepare('SELECT artwork_id FROM provider_imports WHERE provider_id=? AND object_id=?').get(metadata.source,String(met.objectId));
         if (saved) {
           const existing = this.get(String(saved.artwork_id));
           if (!existing) throw new LibraryError('Museum provenance points to missing artwork');
@@ -166,7 +174,10 @@ export class Library {
         } finally { try { unlinkSync(temp); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; } }
       }
       this.db.prepare('INSERT OR IGNORE INTO artwork VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, title, metadata.artist.trim(), metadata.source, metadata.license.trim() || 'unknown', format, width, height);
-      if (met) this.db.prepare('INSERT INTO met_imports VALUES (?, ?, ?, ?)').run(met.objectId, id, met.sourceUrl, met.date);
+      if (met) {
+        this.db.prepare('INSERT INTO provider_imports VALUES (?,?,?,?,?,?)').run(metadata.source,String(met.objectId),id,met.sourceUrl,met.date,met.license);
+        if(metadata.source==='met')this.db.prepare('INSERT INTO met_imports VALUES (?, ?, ?, ?)').run(met.objectId,id,met.sourceUrl,met.date);
+      }
       const result = this.get(id)!;
       this.db.exec('COMMIT');
       return result;
