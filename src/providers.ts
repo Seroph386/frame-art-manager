@@ -24,3 +24,22 @@ export class ProviderRegistry {
   get(id:string):RegisteredProvider|null{return this.entries.get(id)??null;}
   list(){return [...this.entries.values()].map(entry=>entry.gateway.status());}
 }
+
+export type SearchTarget = { providerId:string; page:number };
+export type MultiSearchRequest = { query:string; scope:'all'|'paintings'; targets:SearchTarget[] };
+export type ProviderSearchResult = SearchTarget & ({search:DiscoveryResult;error?:never}|{error:string;search?:never});
+export type MultiSearchResult = {results:ProviderSearchResult[]};
+export type SourcedArtwork = ProviderArtwork & {providerId:string};
+export function interleaveResults(results:ProviderSearchResult[]):SourcedArtwork[]{
+  const groups=results.map(r=>r.search?.result.items.map(item=>({...item,providerId:r.providerId}))??[]);
+  const items:SourcedArtwork[]=[];
+  const seen=new Set<string>();
+  for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++){
+    for(const group of groups){
+      const item=group[i];if(!item)continue;
+      const key=item.providerId+':'+item.objectId;
+      if(!seen.has(key)){seen.add(key);items.push(item);}
+    }
+  }
+  return items;
+}
