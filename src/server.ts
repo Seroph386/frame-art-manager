@@ -54,8 +54,8 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   app.post<{Body:unknown}>('/api/discover/search', {bodyLimit:4096}, async (req,reply)=>{
     const body=req.body as {query?:unknown;scope?:unknown;targets?:unknown}|null;
     if(!body||typeof body.query!=='string'||!body.query.trim()||body.query.length>200||
-      (body.scope!=='all'&&body.scope!=='paintings')||!Array.isArray(body.targets)||body.targets.length<1||body.targets.length>3)
-      return reply.code(400).send({error:'Select one to three providers and enter a valid search'});
+      (body.scope!=='all'&&body.scope!=='paintings')||!Array.isArray(body.targets)||body.targets.length<1||body.targets.length>8)
+      return reply.code(400).send({error:'Select one to eight providers and enter a valid search'});
     const query=body.query.trim(),paintings=body.scope==='paintings';
     const targets:SearchTarget[]=[];const seen=new Set<string>();
     for(const value of body.targets){
@@ -67,7 +67,9 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     if(multiSearchRunning)return reply.code(429).send({error:'Another discovery search is running; try again when it finishes'});
     multiSearchRunning=true;
     try{
-      const results=await Promise.all(targets.map(async(target):Promise<ProviderSearchResult>=>{
+      const results:ProviderSearchResult[]=new Array(targets.length);
+      let cursor=0;
+      async function runTarget(target:SearchTarget):Promise<ProviderSearchResult>{
         const p=provider(target.providerId);
         try{
           p.gateway.assertEnabled();
@@ -76,6 +78,10 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
         }catch(error){
           return {...target,error:error instanceof ProviderError||error instanceof MetError?error.message:'Museum request failed'};
         }
+      }
+      // Bound concurrent adapter searches independently of the selected source count.
+      await Promise.all(Array.from({length:Math.min(3,targets.length)},async()=>{
+        for(;;){const index=cursor++;if(index>=targets.length)return;results[index]=await runTarget(targets[index]);}
       }));
       return reply.header('Cache-Control','no-store').send({results});
     }finally{multiSearchRunning=false;}
