@@ -7,7 +7,8 @@ import {createHash} from 'node:crypto';
 import sharp from 'sharp';
 import {SmithsonianClient} from '../src/smithsonian.ts';
 import {ProviderCredentials,smithsonianCredential} from '../src/provider-credentials.ts';
-import {SMITHSONIAN_POLICY} from '../src/provider-gateway.ts';
+import {DatabaseSync} from 'node:sqlite';
+import {ProviderGateway,PROVIDER_SCHEMA,SMITHSONIAN_POLICY} from '../src/provider-gateway.ts';
 import {Library} from '../src/library.ts';
 import {createServer} from '../src/server.ts';
 import {ProviderRegistry} from '../src/providers.ts';
@@ -194,5 +195,51 @@ test('Smithsonian connection check rejects a successful but empty or entirely ex
   for(const rows of [[],[row(id,'Usage conditions apply')]]){
     const client=new SmithsonianClient(()=>key,async(spec,send)=>{assert.equal(spec.fresh,true);return send();},async()=>response({rowCount:rows.length,rows}));
     await assert.rejects(client.testConnection(),/known-artwork test found no supported CC0 images/);
+  }
+});
+
+
+test('Smithsonian previews reuse cached search metadata and retain fresh verification on save',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(PROVIDER_SCHEMA);
+  let now=1000000;
+  const gateway=new ProviderGateway(db,SMITHSONIAN_POLICY,{now:()=>now,sleep:async ms=>{now+=ms;}},db,()=>key);
+  gateway.update({...gateway.settings(),enabled:true});
+  const ids=Array.from({length:10},(_,i)=>'edanmdm:saam_'+(i+1));
+  const calls:{url:string;at:number}[]=[];
+  const client=new SmithsonianClient(()=>key,gateway.request,async(input)=>{
+    const url=String(input);calls.push({url,at:now});
+    if(url.includes('/search?'))return response({rowCount:10,rows:ids.map((v,i)=>row(v,'CC0','https://ids.si.edu/ids/deliveryService?id=SAAM-'+i))});
+    if(url.includes('/content/'))return response(row(decodeURIComponent(url.split('/').at(-1)!)));
+    return new Response(new Uint8Array([1,2,3]));
+  },gateway.cachedMetadata);
+  await client.search('landscape',0,false);
+  await Promise.all(ids.map(id=>client.preview(id)));
+  assert.equal(calls.length,11);
+  assert.equal(calls.filter(c=>c.url.includes('/content/')).length,0);
+  assert.equal(calls[10].at-calls[0].at,19500);
+  assert.equal(gateway.status().usage.daily,11);
+  await client.preview(ids[0]);
+  assert.equal(calls.length,11);
+  await client.download(ids[0]);
+  assert.equal(calls.filter(c=>c.url.includes('/content/')).length,1);
+  gateway.clearCache();
+  await client.preview(ids[1]);
+  assert.equal(calls.filter(c=>c.url.includes('/content/')).length,2);
+});
+test('Smithsonian budget migration preserves custom settings and metadata pacing',async t=>{
+  for(const custom of [false,true]){
+    const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(PROVIDER_SCHEMA);
+    db.prepare('INSERT INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run('smithsonian',1,custom?5:10,800,8);
+    let now=1000000;
+    const gateway=new ProviderGateway(db,SMITHSONIAN_POLICY,{now:()=>now,sleep:async ms=>{now+=ms;}},db,()=>key);
+    assert.equal(gateway.settings().perMinute,custom?5:40);
+    assert.equal(gateway.settings().perDay,custom?800:2000);
+    assert.equal(gateway.settings().enabled,true);
+    const times:number[]=[];
+    const send=async()=>{times.push(now);return Buffer.from('fixture');};
+    await gateway.request({url:'https://api.si.edu/openaccess/api/v1.0/search?q=a',kind:'metadata'},send);
+    await gateway.request({url:'https://ids.si.edu/ids/deliveryService?id=fixture',kind:'preview'},send);
+    await gateway.request({url:'https://api.si.edu/openaccess/api/v1.0/search?q=b',kind:'metadata'},send);
+    assert.deepEqual(times,[1000000,1001500,1004500]);
   }
 });
