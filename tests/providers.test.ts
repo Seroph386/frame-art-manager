@@ -24,12 +24,12 @@ test('shared rate gateway serializes requests, coalesces cached metadata and tra
   const starts:number[]=[];
   const send=async()=>{starts.push(clock.now());return Buffer.from('ok');};
   await Promise.all([gateway.request(metadata(1),send),gateway.request(metadata(1),send),gateway.request(metadata(2),send)]);
-  assert.equal(starts.length,2);assert.ok(starts[1]-starts[0]>=500);
+  assert.equal(starts.length,2);assert.ok(starts[1]-starts[0]>=MET_POLICY.minIntervalMs);
   await gateway.request(metadata(1),send);
   assert.equal(gateway.status().cacheHits,2);
   await gateway.request(image,send);
   await gateway.request({...image,url:'https://images.metmuseum.org/next.jpg'},send);
-  assert.ok(starts[3]-starts[2]>=2000);
+  assert.ok(starts[3]-starts[2]>=MET_POLICY.imageIntervalMs);
   assert.equal(gateway.status().usage.daily,4);
   assert.equal(gateway.status().usage.imagesMinute,2);
   assert.equal(gateway.status().usage.imageBytes,4);
@@ -39,7 +39,7 @@ test('shared rate gateway serializes requests, coalesces cached metadata and tra
 test('budgets, disablement and settings persist and cannot be raised above ceilings',async t=>{
   const {db,gateway,clock,advance}=setup();t.after(()=>db.close());
   const send=async()=>Buffer.from('ok');
-  assert.throws(()=>gateway.update({...gateway.settings(),perMinute:121}),/ceilings/);
+  assert.throws(()=>gateway.update({...gateway.settings(),perMinute:MET_POLICY.ceilings.perMinute+1}),/ceilings/);
   gateway.update({enabled:true,perMinute:2,perDay:3,imagesPerMinute:1});
   await gateway.request(image,send);
   await assert.rejects(gateway.request({...image,url:'https://images.metmuseum.org/next.jpg'},send),/Image request budget/);
@@ -178,3 +178,4 @@ test('upstream cache directives can prevent or shorten persistent caching',async
   await met.object(2);await met.object(2);assert.equal(calls,3);
   advance(31_000);await met.object(2);assert.equal(calls,4);
 });
+
