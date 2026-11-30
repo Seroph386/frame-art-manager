@@ -44,7 +44,9 @@ export function createAssetServer(library:Library){
     if(!library.assetTokens.accepts(req.headers.authorization))return reply.header('WWW-Authenticate','Bearer realm="Frame Art Manager"').code(401).send({error:'Valid asset token required'});
     if(req.method!=='GET')return reply.code(405).send({error:'Read-only asset service'});
     if(active>=8)return reply.header('Retry-After','1').code(429).send({error:'Asset service busy'});
-    active++;reply.raw.once('close',()=>{active--;});
+    active++;let released=false;
+    const release=()=>{if(!released){released=true;active--;}};
+    reply.raw.once('finish',release);reply.raw.once('close',release);
   });
   app.setErrorHandler((error,_req,reply)=>{
     if(error instanceof QueryError)return reply.code(400).send({error:error.message});
