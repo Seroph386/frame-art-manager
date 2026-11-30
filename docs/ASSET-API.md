@@ -4,13 +4,13 @@ Frame Art Manager serves approved display-ready JPEGs and collection manifests t
 
 ## Enable and secure transport
 
-The default application remains loopback-only and the asset listener is **off**. Start with a distinct port:
+Native npm startup remains loopback-only and the asset listener is **off**. Docker Compose explicitly enables it with loopback-only published ports. Start with a distinct port:
 
 ```sh
 FRAME_ART_ASSET_PORT=8081 npm start
 ```
 
-Administration remains on 127.0.0.1:8080 (or PORT); the separate asset origin binds 127.0.0.1:8081. For remote access, terminate HTTPS in a trusted reverse proxy running on the same host, forwarding only to the asset listener. Use a trusted certificate, restrict access to intended LAN/VPN clients, keep the backend port private, preserve Authorization, disable shared/proxy caching and avoid logging credentials or query strings. Do not expose or proxy the administration port. Do not use plaintext bearer tokens across the LAN. Docker/network namespace packaging and integrated remote TLS deployment are separate milestones. This release does not bind directly to a LAN address.
+By default administration remains on 127.0.0.1:8080 (or PORT); the separate asset origin binds 127.0.0.1:8081. Explicit deployment configuration supports private-network access; see [Docker deployment](DEPLOYMENT.md). For remote consumers, terminate HTTPS in a trusted private reverse proxy, forwarding to the asset listener, not the admin listener. Use a trusted certificate, restrict access to intended LAN/VPN clients, keep the backend port private, preserve Authorization, disable shared/proxy caching and avoid logging credentials or query strings. Do not use plaintext bearer tokens across the LAN. Administration has separate optional authentication and explicit origins; never expose either service publicly.
 
 In Settings → External artwork access, create a named token. Copy it once into the consumer's secret storage. Tokens are independent, random 256-bit bearer credentials stored as SHA-256 digests in the local catalog; list responses never expose token strings or digests. Revoke the named token to deny subsequent requests. Tokens do not expire automatically; rotation is create a replacement, update the client, revoke the old one. Maximum 50 active tokens; overview includes all active and up to 100 total recent records.
 
@@ -47,8 +47,8 @@ Use HTTPS for remote requests. Resolve relative asset paths against the consumer
 
 The consumer listener only registers the six GET routes above. Invalid or revoked bearer credentials return 401; unsupported methods 405, unknown paths or unapproved assets 404. Integrity errors return generic 500 without paths. Global fixed-window request budget 120/minute including failed authentication; at most eight simultaneous accepted responses and two thumbnail render jobs. 429 includes Retry-After. This is a single-instance LAN-oriented limiter, not a public-internet security perimeter. Use proxy connection/request bounds in addition. Thumbnail rendering rechecks both approval and token before sending. No automatic upstream museum requests occur during retrieval.
 
-The local administration API has GET /api/asset-tokens, POST /api/asset-tokens with a name (returns the token once), DELETE /api/asset-tokens/:id to revoke. These routes do not exist on the consumer listener. The current local administration UI is intended for trusted loopback users, not LAN exposure.
+The local administration API has GET /api/asset-tokens, POST /api/asset-tokens with a name (returns the token once), DELETE /api/asset-tokens/:id to revoke. These routes do not exist on the consumer listener. Administration is loopback-only by default; explicit private LAN configuration and optional local authentication are documented in [deployment](DEPLOYMENT.md).
 
 ## Validation and remaining work
 
-Offline tests exercise token persistence, hash-only storage, authorization, origin restrictions, route isolation, bounded pagination, profile filters, approved collection visibility, original/draft exclusion, image integrity, thumbnail size, revocation and request limits. Network proxy/TLS setup, browser validation, Docker packaging, backup/restore and HA consumer integration require separate validation. No live HA or TV changes.
+Offline tests exercise token persistence, hash-only storage, authorization, origin restrictions, route isolation, bounded pagination, profile filters, approved collection visibility, original/draft exclusion, image integrity, thumbnail size, revocation and request limits. Actual LAN proxy/TLS setup, browser validation, backup/restore and HA consumer integration require separate validation. No live HA or TV changes.
