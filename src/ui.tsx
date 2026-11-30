@@ -29,6 +29,7 @@ function App() {
   const providerName=(id:string)=>(providers??[]).find(p=>p.policy.id===id)?.policy.name??id;
   const refreshProviders=async()=>setProviders((await api<{items:ProviderStatus[]}>('/api/providers')).items);
   const [view, setView] = useState<View>('discover');
+  const [settingsRevision,setSettingsRevision]=useState(0);
   const [catalog, setCatalog] = useState<Catalog>({ items: [], savedMetIds: [], providerImports:[] });
   const [query, setQuery] = useState('winter landscape');
   const [scope, setScope] = useState('paintings');
@@ -104,7 +105,7 @@ function App() {
     <main><header><div><div className="eyebrow">FRAME ART MANAGER</div><h1>{displayTitle}</h1><p className="muted">{view==='settings'?'Configure artwork sources and responsible API usage.':view==='discover'?'Explore public-domain museum collections.':view==='collections'?'Organize artwork into reusable groups for display rotations.':view==='gallery'?'Keep the art you love, ready for your next display.':view==='studio'?'Prepare and review display-ready versions.':'Preserve your original, with its attribution and rights information.'}</p></div><button className="primary" disabled={busy} onClick={()=>go(view==='gallery'?'discover':'gallery')}>{view==='gallery'?'Discover artwork':'View gallery'} · {catalog.items.length}</button></header>
     {error&&<div role="alert" className="message error">{error}</div>}
     {notice&&<div role="status" className="message">{notice}</div>}
-    {view==='settings'&&<><ProviderWorkspace onChanged={()=>{setSearch(null);setSelected(null);void refreshProviders().catch(e=>setError(String(e.message)));}}/><AssetAccessWorkspace/><BackupWorkspace onRestored={()=>{setSearch(null);setSelected(null);void refresh().catch(e=>setError(String(e.message)));void refreshProviders().catch(e=>setError(String(e.message)));}}/></>}
+    {view==='settings'&&<><ProviderWorkspace key={settingsRevision} onChanged={()=>{setSearch(null);setSelected(null);void refreshProviders().catch(e=>setError(String(e.message)));}}/><AssetAccessWorkspace key={settingsRevision}/><BackupWorkspace onRestored={()=>{setSettingsRevision(v=>v+1);setSearch(null);setSelected(null);void refresh().catch(e=>setError(String(e.message)));void refreshProviders().catch(e=>setError(String(e.message)));}}/></>}
     {view==='discover'&&hasProviders!==true&&<div className="empty"><h2>{hasProviders===false?'No artwork provider is enabled':'Loading provider configuration'}</h2><p>Enable an artwork provider in Settings to search.</p><button onClick={()=>go('settings')}>Artwork providers</button></div>}
     {view==='discover'&&hasProviders===true&&<>
       <section className="hero"><div><span className="eyebrow">MUSEUM COLLECTIONS · OPEN ACCESS</span><h2>Find art worth living with.</h2><p>Explore paintings by subject, artist or title. Save verified open-access originals into your own collection.</p></div><div className="frame" aria-hidden="true"/></section>
