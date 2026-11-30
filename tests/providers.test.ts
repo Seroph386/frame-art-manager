@@ -112,7 +112,9 @@ test('settings API, same-origin preview, local deduplication and disabled discov
   const update=await app.inject({method:'PUT',url:'/api/providers/met',headers,payload:{...lib.provider.settings(),enabled:false}});
   assert.equal(update.statusCode,200,update.body);
   assert.equal((await app.inject({url:'/api/discover?q=landscape',headers})).statusCode,400);
-  assert.equal((await app.inject({url:'/api/discover/1/preview',headers})).statusCode,400);
+  const local=await app.inject({url:'/api/discover/1/preview',headers});
+  assert.equal(local.statusCode,200);assert.deepEqual(local.rawPayload,png);
+  assert.equal((await app.inject({url:'/api/discover/999/preview',headers})).statusCode,400);
   assert.equal((await app.inject({method:'POST',url:'/api/providers/met/test',headers})).statusCode,400);
   assert.equal((await app.inject({url:'/api/artwork/'+save.json().id+'/original',headers})).statusCode,200);
   assert.equal(calls,before);
