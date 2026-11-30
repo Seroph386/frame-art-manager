@@ -27,7 +27,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
   if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
   const credentials=registry?null:new ProviderCredentials(library.root,smithsonianKey);
-  if(credentials){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,credentials.get,credentials.source);providers.register({gateway,client:new SmithsonianClient(credentials.get,gateway.request)});}
+  if(credentials){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,credentials.get,credentials.source);providers.register({gateway,client:new SmithsonianClient(credentials.get,gateway.request,fetch,gateway.cachedMetadata)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
