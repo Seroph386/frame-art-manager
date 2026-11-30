@@ -110,10 +110,12 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
   const recovery=createManagedBackup(source);
   const current=p.current,incoming=p.incoming;
   const db=new DatabaseSync(checked(join(source,'catalog.sqlite3')));
-  const cache=new DatabaseSync(checked(join(source,'provider-cache.sqlite3')));
+  
   try{
-    db.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE');
-    cache.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE');
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF');
+    db.prepare('ATTACH DATABASE ? AS cache_restore').run(checked(join(source,'provider-cache.sqlite3')));
+    db.prepare('ATTACH DATABASE ? AS restored').run(checked(join(bundle,'catalog.sqlite3')));
+    db.exec('BEGIN IMMEDIATE');
     // Originals and prepared files are content-addressed. Existing bytes must match.
     // New files are copied before committing catalog rows; an interrupted restore may leave unreferenced files.
     for(const f of p.manifest.files){
@@ -128,7 +130,7 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
     for(const r of incoming.provider_imports)if(take('Provenance',r.provider_id+':'+r.object_id))insert(db,'provider_imports',r,['provider_id','object_id','artwork_id','source_url','object_date','license'],'provider_id,object_id');
     // Legacy Met associations are derived from the merged authoritative provenance.
     db.exec("DELETE FROM met_imports; INSERT INTO met_imports SELECT CAST(object_id AS INTEGER),artwork_id,source_url,object_date FROM provider_imports WHERE provider_id='met'");
-    const allCollections=map(current.collections);
+    const allCollections=map(current.collections.map(r=>({...r})));
     const changed=new Set<string>();
     for(const r of incoming.collections)if(take('Collection',r.id)){allCollections.set(r.id,{...r});changed.add(r.id);}
     // Resolve name collisions without deleting either stable collection ID.
@@ -142,7 +144,7 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
     for(const r of allCollections.values()){
       const prior=byName.get(asciiName(r.name));
       if(!prior){byName.set(asciiName(r.name),r);continue;}
-      const incomingRow=incoming.collections.some(a=>a.id===r.id)?r:prior;
+      const incomingRow=choices['Collection name:'+r.id]!==undefined?r:prior;
       const preferBackup=choices['Collection name:'+incomingRow.id]==='backup';
       const keep=preferBackup?incomingRow:(incomingRow===r?prior:r);
       const other=keep===r?prior:r;
@@ -165,13 +167,12 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
         db.prepare('DELETE FROM provider_contacts WHERE provider_id=?').run(r.id);
         const contact=incoming.provider_contacts.find(c=>c.provider_id===r.id);
         if(contact)insert(db,'provider_contacts',contact,['provider_id','email'],'provider_id');
-        cache.prepare('INSERT INTO cache_preferences VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET limit_mib=excluded.limit_mib').run(r.id,p.incomingCache.get(r.id)??512);
+        db.prepare('INSERT INTO cache_restore.cache_preferences VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET limit_mib=excluded.limit_mib').run(r.id,p.incomingCache.get(r.id)??512);
       }
     }
     for(const r of incoming.provider_policy_revisions)insert(db,'provider_policy_revisions',r,['provider_id','revision'],'provider_id',false);
     // Preserve the stricter request accounting rather than resetting rolling quotas.
-    db.prepare('ATTACH DATABASE ? AS restored').run(checked(join(bundle,'catalog.sqlite3')));
-    db.exec("INSERT INTO provider_requests SELECT provider_id,at,kind,bytes FROM restored.provider_requests WHERE at >= "+(Date.now()-86400000));
+    db.exec("INSERT INTO provider_requests SELECT provider_id,at,kind,bytes FROM restored.provider_requests WHERE at >= "+(Date.now()-86400000)+" AND NOT EXISTS (SELECT 1 FROM main.provider_requests p WHERE p.provider_id=restored.provider_requests.provider_id AND p.at=restored.provider_requests.at AND p.kind=restored.provider_requests.kind AND p.bytes=restored.provider_requests.bytes)");
     const existingTokens=map(current.asset_tokens);
     for(const r of incoming.asset_tokens){
       const old=existingTokens.get(r.id);
@@ -181,10 +182,10 @@ export function mergeBackup(source:string,bundle:string,input:unknown){
       const revoked=old?.revoked_at??r.revoked_at??null;
       insert(db,'asset_tokens',{...selected,revoked_at:revoked},['id','name','digest','created_at','revoked_at'],'id');
     }
-    cache.exec('DELETE FROM cached_responses');
+    db.exec('DELETE FROM cache_restore.cached_responses');
     if(db.prepare('PRAGMA foreign_key_check').get())throw new BackupError('Merged catalog failed foreign key validation');
-    db.exec('COMMIT');cache.exec('COMMIT');
+    db.exec('COMMIT');
     return {restored:true,recoveryBackup:recovery.id,...p.counts};
-  }catch(e){try{db.exec('ROLLBACK');}catch{}try{cache.exec('ROLLBACK');}catch{}throw e;}
-  finally{cache.close();db.close();}
+  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
+  finally{db.close();}
 }
