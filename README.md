@@ -15,6 +15,10 @@ npm run met:smoke -- "Claude Monet" --page 2 --pages 1
 
 [GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. The TypeScript web application is not yet implemented.
 
+### Catalog compatibility
+
+`src/catalog.ts` reads the existing Python SQLite schema and content-addressed PNG/JPEG originals without creating or altering the catalog. It supports legacy catalogs with and without museum provenance, rejects protected paths and symlinks, and verifies the SHA-256 when reading an original. Use only a clean, stopped copy of a dedicated decorative artwork library; do not open a live database or a shared media root. Node's built-in `node:sqlite` is currently used to avoid adding a database dependency during migration; on Node 22 it may emit an experimental-feature warning. The new catalog is read-only; import and image decoding are not yet ported. Offline compatibility tests use synthetic data.
+
 ## Legacy Python development preview (devl)
 
 The development preview provides a gallery, a dedicated import workspace and a Discover view for The Met. Search public-domain museum images, preview them, and save originals to the persistent local library with provenance. Local PNG/JPEG import, SHA-256 deduplication and image validation are retained. Image preparation, collections, approval/export, Home Assistant and TV control are not implemented yet.
