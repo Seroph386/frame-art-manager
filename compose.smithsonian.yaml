@@ -1,0 +1,10 @@
+# Optional Smithsonian API key (private local file).
+services:
+  frame-art-manager:
+    environment:
+      FRAME_ART_SMITHSONIAN_KEY_FILE: /run/secrets/smithsonian_key
+    secrets:
+      - smithsonian_key
+secrets:
+  smithsonian_key:
+    file: ${FRAME_ART_SMITHSONIAN_KEY_PATH:?Set path to a private Smithsonian API key file}
