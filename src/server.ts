@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES } from './library.ts';
 import { MetClient, MetError } from './met.ts';
+import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 export function createServer(library: Library, museum = new MetClient(), dist = defaultDist) {
@@ -18,7 +19,7 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
   });
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
-    if (error instanceof LibraryError) return reply.code(400).send({ error: error.message });
+    if (error instanceof LibraryError || error instanceof PreparationError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
     const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
     const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
@@ -54,6 +55,24 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
       return reply.code(400).send({ error: 'Select a decorative image and complete its metadata' });
     }
     return library.add(req.body, { title, artist, source, license });
+  });
+  app.get('/api/preparation/profiles', async () => ({ presets: PRESETS, defaults: DEFAULT_RECIPE, maxBytes: TARGET_BYTES }));
+  app.get<{ Params: { id: string } }>('/api/artwork/:id/derivatives', async req => ({ items: library.derivatives(req.params.id) }));
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/artwork/:id/prepare', { bodyLimit: 4096 }, async req => library.prepare(req.params.id, req.body));
+  app.get<{ Params: { id: string } }>('/api/derivatives/:id/preview', async (req, reply) => {
+    const result = library.preparedImage(req.params.id);
+    if (!result) return reply.code(404).send({ error: 'Derivative not found' });
+    return reply.header('Cache-Control', 'no-store').type('image/jpeg').send(result.bytes);
+  });
+  app.post<{ Params: { id: string }; Body: { approved?: boolean } }>('/api/derivatives/:id/approval', { bodyLimit: 1024 }, async (req, reply) => {
+    if (typeof req.body?.approved !== 'boolean') return reply.code(400).send({ error: 'Approval must be explicit' });
+    return library.approve(req.params.id, req.body.approved);
+  });
+  app.get<{ Params: { id: string } }>('/api/derivatives/:id/download', async (req, reply) => {
+    const result = library.preparedImage(req.params.id);
+    if (!result) return reply.code(404).send({ error: 'Derivative not found' });
+    if (!result.item.approved) return reply.code(403).send({ error: 'Approve artwork before export' });
+    return reply.header('Cache-Control', 'no-store').header('Content-Disposition', 'attachment; filename="artwork-' + result.item.id + '.jpg"').type('image/jpeg').send(result.bytes);
   });
   app.get('/', async (_req, reply) => {
     try { return reply.type('text/html; charset=utf-8').send(await readFile(join(dist, 'index.html'))); }
