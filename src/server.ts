@@ -1,4 +1,8 @@
 import Fastify from 'fastify';
+import {Readable} from 'node:stream';
+import {BackupError,listBackups,createManagedBackup,managedBundle,verifyBackup} from './backup.ts';
+import {previewMerge,mergeBackup} from './backup-merge.ts';
+import {BACKUP_MEDIA,exportArchive,importArchive} from './backup-archive.ts';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -23,6 +27,10 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
+  let backupBusy=false,activeHandlers=0;
+  const tracked=new WeakSet<object>();
+  app.addHook('preHandler',async(req)=>{tracked.add(req);activeHandlers++;});
+  app.addHook('onResponse',async(req)=>{if(tracked.delete(req))activeHandlers--;});
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
     const origin = req.headers.origin;
@@ -43,9 +51,11 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
       .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   });
   app.get('/healthz',async()=>({status:'ok'}));
+  app.addContentTypeParser(BACKUP_MEDIA,(_req,payload,done)=>done(null,payload));
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
+    if (error instanceof BackupError) return reply.code(400).send({error:error.message});
     if (error instanceof AssetAccessError) return reply.code(400).send({ error: error.message });
     if (error instanceof ProviderError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
@@ -53,6 +63,36 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
     if (status === 500) console.error(error);
     return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error instanceof Error ? error.message : 'Invalid request' });
+  });
+  app.get('/api/backups',async()=>({items:listBackups(library.root)}));
+  app.post('/api/backups',async(_req,reply)=>{
+    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before creating a backup'});
+    backupBusy=true;
+    try{return reply.code(201).send(createManagedBackup(library.root));}finally{backupBusy=false;}
+  });
+  app.post('/api/backups/upload',async(req,reply)=>{
+    if(backupBusy)return reply.code(409).send({error:'Another backup operation is running'});
+    if(req.headers['content-type']!==BACKUP_MEDIA||!(req.body instanceof Readable))return reply.code(400).send({error:'Choose a Frame Art Manager backup file'});
+    backupBusy=true;
+    try{return reply.code(201).send(await importArchive(library.root,req.body));}
+    catch(e){return reply.code(400).send({error:e instanceof BackupError?e.message:'Invalid or incomplete backup file'});}
+    finally{backupBusy=false;}
+  });
+  app.get<{Params:{id:string}}>('/api/backups/:id/download',async(req,reply)=>{
+    if(backupBusy)return reply.code(409).send({error:'Another backup operation is running'});
+    const archive=exportArchive(managedBundle(library.root,req.params.id));
+    return reply.type(BACKUP_MEDIA).header('Content-Disposition','attachment; filename="'+req.params.id+'.fam-backup"').header('Content-Length',String(archive.bytes)).send(Readable.from(archive.stream));
+  });
+  app.post<{Params:{id:string}}>('/api/backups/:id/verify',async req=>verifyBackup(managedBundle(library.root,req.params.id)));
+  app.post<{Params:{id:string}}>('/api/backups/:id/preview',async(req,reply)=>{
+    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before reviewing restore'});
+    return previewMerge(library.root,managedBundle(library.root,req.params.id));
+  });
+  app.post<{Params:{id:string};Body:unknown}>('/api/backups/:id/restore',{bodyLimit:32*1024*1024},async(req,reply)=>{
+    if(backupBusy||activeHandlers>1)return reply.code(409).send({error:'Finish other library operations before restoring'});
+    backupBusy=true;
+    try{return mergeBackup(library.root,managedBundle(library.root,req.params.id),req.body);}
+    finally{backupBusy=false;}
   });
   app.get('/api/asset-tokens',async(_req,reply)=>reply.header('Cache-Control','no-store').send({items:library.assetTokens.list()}));
   app.post<{Body:unknown}>('/api/asset-tokens',{bodyLimit:1024},async(req,reply)=>reply.header('Cache-Control','no-store').code(201).send(library.assetTokens.create(req.body)));
