@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES } from './library.ts';
 import { MetClient, MetError } from './met.ts';
+import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -19,7 +20,7 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
   });
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
-    if (error instanceof LibraryError || error instanceof PreparationError) return reply.code(400).send({ error: error.message });
+    if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
     const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
     const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
@@ -56,6 +57,13 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
     }
     return library.add(req.body, { title, artist, source, license });
   });
+  app.get('/api/collections', async () => ({ items: library.collections.list() }));
+  app.post<{ Body: unknown }>('/api/collections', { bodyLimit: 8192 }, async req => library.collections.create(req.body));
+  app.get<{ Params: { id: string } }>('/api/collections/:id', async req => library.collections.get(req.params.id));
+  app.put<{ Params: { id: string }; Body: unknown }>('/api/collections/:id', { bodyLimit: 8192 }, async req => library.collections.update(req.params.id, req.body));
+  app.delete<{ Params: { id: string } }>('/api/collections/:id', async req => library.collections.remove(req.params.id));
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/collections/:id/members', { bodyLimit: 700000 }, async req => library.collections.changeMembers(req.params.id, req.body));
+  app.get<{ Params: { id: string } }>('/api/collections/:id/assets', async (req, reply) => reply.header('Cache-Control','no-store').send({ items: library.collectionAssets(req.params.id) }));
   app.get('/api/preparation/profiles', async () => ({ presets: PRESETS, defaults: DEFAULT_RECIPE, maxBytes: TARGET_BYTES }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/derivatives', async req => ({ items: library.derivatives(req.params.id) }));
   app.post<{ Params: { id: string }; Body: unknown }>('/api/artwork/:id/prepare/preview', { bodyLimit: 4096 }, async (req, reply) => {
