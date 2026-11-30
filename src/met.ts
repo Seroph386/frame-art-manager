@@ -1,5 +1,5 @@
 /** Public-domain museum discovery and download; no local writes. */
-import type { ProviderTransport, RequestKind } from './provider-gateway.ts';
+import type { ProviderTransport, RequestKind, RequestSpec } from './provider-gateway.ts';
 const BASE = 'https://collectionapi.metmuseum.org/public/collection';
 const PAGE_SIZE = 12;
 const MAX_IMAGE = 20 * 1024 * 1024;
@@ -79,6 +79,7 @@ export class MetClient {
   constructor(request: typeof fetch = fetch, transport?: ProviderTransport) { this.request = request; this.transport = transport; }
 
   private async get(url: string, accept: string, max: number, kind: RequestKind = 'metadata', fresh = false): Promise<Buffer> {
+    const spec: RequestSpec = {url,kind,fresh};
     const send = async () => {
     const response = await this.request(url, {
       headers: { Accept: accept, 'User-Agent': 'FrameArtManager/0.3.0 (+https://github.com/Seroph386/frame-art-manager)' },
@@ -88,9 +89,14 @@ export class MetClient {
       await response.body?.cancel();
       throw new MetError(`Met HTTP ${response.status}`, response.status, response.headers.get('retry-after') ?? undefined);
     }
+    const control=response.headers.get('cache-control') ?? '';
+    const age=Number(response.headers.get('age') ?? 0);
+    const maxAge=control.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)/i);
+    if(/(?:^|,)\s*(?:no-store|no-cache|private)\b/i.test(control))spec.cacheMaxAgeMs=0;
+    else if(maxAge)spec.cacheMaxAgeMs=Math.max(0,(Number(maxAge[1])-(Number.isFinite(age)?Math.max(age,0):0))*1000);
     return readBounded(response, max);
     };
-    return this.transport ? this.transport({url,kind,fresh},send) : send();
+    return this.transport ? this.transport(spec,send) : send();
   }
 
   private async json(url: string, fresh = false): Promise<Record<string, unknown>> {
