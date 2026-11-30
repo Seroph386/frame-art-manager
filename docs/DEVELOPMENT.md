@@ -10,6 +10,10 @@ Use TypeScript on Node.js as the application language. Target Fastify, React/Vit
 
 Prefer explicit types, small testable functions, actionable errors, bounded network timeouts and predictable retries for safe operations. Do not retry ambiguous state-changing requests blindly. Pin or constrain dependencies and document installation; review new dependencies for licensing and maintenance. Use migrations for schema changes once persistent catalog storage exists.
 
+## Provider integration
+
+After the initial preparation studio, implement the provider registry, Settings > Artwork providers, server-side credential management, per-provider request budgets and cache before adding additional museum APIs. Every new provider must document verified upstream limits, terms and rights rules with source links and review dates; enforce a lower application ceiling, allow users to lower it, and handle unknown limits conservatively. Disabled providers must not send requests. Test concurrency, retries, caches and redaction offline. See [provider requirements](PROVIDERS.md).
+
 ## Artwork and data integrity
 
 Preserve originals byte-for-byte. Store source, artist, title, license, source identifier/URL where applicable, hashes and derivative provenance. Verify museum public-domain status at ingestion. Do not misrepresent AI-generated or personal image rights. Record processing options and keep derivative identity distinct from original identity.
