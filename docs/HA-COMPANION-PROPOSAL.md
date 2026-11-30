@@ -1,6 +1,6 @@
 # Proposed architecture: Home Assistant artwork companion
 
-Status: device-independent curation and retrieval boundary adopted; delivery implementation remains proposed. This does not authorize deployment, Home Assistant configuration changes or device calls.
+Status: device-independent curation and retrieval boundary adopted; the authenticated read-only asset API is implemented ([contract](ASSET-API.md)); HA-side delivery and shared storage exports remain proposed. This does not authorize deployment, Home Assistant configuration changes or device calls.
 
 ## Responsibility boundary
 
@@ -25,7 +25,7 @@ Use the existing HA integration for uploaded artwork inventory, content IDs and 
 
 1. Studio: crop-to-fill or preserve composition, resolution and quality preview, approved derivative generation and tests for byte preservation, dimensions and protected paths.
 2. Collections: metadata and multi-collection membership; approval and stable export/manifest layout. Test deterministic export, rejected unapproved assets and integrity.
-3. Container packaging and secure LAN access; separate app data and approved export mounts; Docker build tests and CI security checks.
+3. Authenticated approved asset API (implemented), then container packaging and secure LAN access; separate app data and approved export mounts; Docker build tests and CI security checks.
 4. Read-only HA access proof using a synthetic approved decorative image, then explicitly authorized single-TV upload through the existing integration. Compare shared storage vs authenticated multipart with the actual installed release; verify no unrelated automation changes.
 5. Optional HA adapter with config flow, authenticated media access and cached metadata, only if existing storage/gallery features do not provide an adequate experience. Mock offline; live tests separate.
 
