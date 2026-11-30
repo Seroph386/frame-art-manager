@@ -121,7 +121,7 @@ export class Library {
       } catch (error) { this.cacheDb.close(); throw error; }
     } catch (error) { this.db.close(); throw error; }
   }
-  createProviderGateway(policy:Policy,credential?:()=>string|null){return new ProviderGateway(this.db,policy,undefined,this.cacheDb,credential);}
+  createProviderGateway(policy:Policy,credential?:()=>string|null,credentialSource?:()=> 'external'|'stored'|'none'){return new ProviderGateway(this.db,policy,undefined,this.cacheDb,credential,credentialSource);}
   providerImports(){return this.db.prepare('SELECT provider_id,object_id,artwork_id,source_url,object_date,license FROM provider_imports ORDER BY provider_id,object_id').all() as {provider_id:string;object_id:string;artwork_id:string;source_url:string;object_date:string;license:string}[];}
   savedProvider(provider:string,id:number|string):CatalogArtwork|null {
     const row=this.db.prepare('SELECT artwork_id FROM provider_imports WHERE provider_id=? AND object_id=?').get(provider,String(id));
