@@ -1,6 +1,6 @@
 # Provider configuration and responsible API usage
 
-Accepted product requirements. Initial implementation: The Met settings, local usage, bounded persistent search/metadata/preview cache, same-origin preview proxy, persistent rolling request budgets and cooldown. The shared provider registry, provider-scoped provenance, provider selection and settings routing are implemented. Chicago is the second production adapter. Further providers, API-key storage and remote access remain future work.
+Accepted product requirements. Initial implementation: The Met settings, local usage, bounded persistent search/metadata/preview cache, same-origin preview proxy, persistent rolling request budgets and cooldown. The shared provider registry, provider-scoped provenance, provider selection and settings routing are implemented. Chicago and Cleveland are additional production adapters. Further providers, API-key storage and remote access remain future work.
 
 ## Settings > Artwork providers
 
@@ -16,13 +16,13 @@ Use a conservative application ceiling below every verified upstream limit for t
 
 ## Initial policy examples (reviewed 2026-11-29)
 
-The Met and Chicago limits below are enforced in the local application; other rows are design defaults to validate during implementation. Document limits per endpoint and account tier at provider onboarding.
+The Met, Chicago and Cleveland limits below are enforced in the local application; other rows are design defaults to validate during implementation. Document limits per endpoint and account tier at provider onboarding.
 
 | Provider | Published metadata guidance | Proposed app default / ceiling | Documentation |
 |---|---|---|---|
 | The Met | 80 requests/sec; no key | 2 requests/sec (500 ms minimum start interval), concurrency 1; also cap 120/min and 1000/rolling 24h; images 30/min and 2s minimum interval | https://metmuseum.github.io/#access-to-the-api |
 | Art Institute of Chicago | 60 requests/min anonymously; no key | 30/min, 600/rolling 24h; concurrency 1; 2s minimum request interval; images 20/min and 3s minimum interval | https://api.artic.edu/docs/#authentication |
-| Cleveland Museum of Art | No numeric request rate identified in API docs | Provisional 30/min, concurrency 1 | https://openaccess-api.clevelandart.org/ |
+| Cleveland Museum of Art | No numeric request rate identified in API docs | 30/min, 600/rolling 24h; concurrency 1; 2s minimum request interval; images 20/min and 3s minimum interval | https://openaccess-api.clevelandart.org/ |
 | Rijksmuseum | No numeric request rate identified in Search API docs; no key for Search | Provisional 30/min, concurrency 1 | https://data.rijksmuseum.nl/docs/search/ |
 | Smithsonian | Own API key required; account-specific quota to verify | Do not enable until applicable quotas are recorded; conservative limits below them | https://www.si.edu/openaccess/devtools |
 
@@ -47,3 +47,7 @@ A registered provider supplies the shared ArtworkProvider interface and a dedica
 ## Chicago (reviewed 2026-11-30)
 
 Official API documentation: https://api.artic.edu/docs/ (authentication, pagination, images and copyright); image licensing: https://www.artic.edu/image-licensing; terms: https://www.artic.edu/terms. The API documents anonymous access at 60 requests/minute, a courtesy project/contact header and a 1,000-result search cap. The app requires a configured contact email before enabling Chicago, stores it locally in SQLite as non-secret configuration, returns only configured status, and sends it only as AIC-User-Agent on Chicago metadata requests. No key or account is needed. Remove the address after disabling the provider. Direct image licensing page retrieval returned HTTP 403 during review; the official API copyright and image documentation establishes public-domain filtering and permitted IIIF sizes. No automated rights inference from image URLs. Filter is_public_domain=true and require a valid image UUID; recheck fresh object metadata before importing. Search uses bounded 10-item pages, at most 100 pages, with painting filter when selected. Use 843px-wide previews and the permitted 1686px-wide images for explicit display-oriented imports (4K preparation requires interpolation); preserve downloaded bytes exactly, not a claim of archival full resolution. Use fixed HTTPS hosts and no redirects. Image requests share the same serial gateway as metadata, with 3-second image spacing. Cache respects provider directives and is isolated per provider. No bulk indexing or polling. Live connectivity and browser behavior require local validation; CI is offline.
+
+## Cleveland (reviewed 2026-11-30)
+
+Official API documentation: https://openaccess-api.clevelandart.org/; open access: https://www.clevelandart.org/open-access; terms: https://www.clevelandart.org/terms-and-conditions. No API key or account is required. The published terms reserve the right to restrict transaction volume; no numeric limit was identified in the reviewed public documentation. Our conservative local ceiling is 30 requests/minute, 600/rolling 24h, 20 images/minute, with one in-flight request and 2s/3s minimum request/image intervals. Disabled by default. Search uses cc0, has_image=1 and optional type=Painting with ten-item pages and bounded pagination. Verify share_license_status=CC0 locally; metadata may be CC0 even where images are restricted. Use web JPEG previews and prefer print JPEG imports within the 20 MiB / 40 MP limits (fall back to web JPEG if the print URL or declared size is unsuitable). Do not retrieve full TIFFs. Actual response size and image decoding remain bounded; a download exceeding actual limits fails rather than issuing automatic retries. Accept only HTTPS JPEG URLs from openaccess-cdn.clevelandart.org, no redirects. Recheck fresh object metadata before a new import. Preserve downloaded bytes, artwork attribution and source URL. Same gateway, persistent cache and usage accounting as the other providers; no background polling. The public documentation was verified; direct live API response access was unavailable in the research environment, so adapter tests are offline and live connectivity requires local validation.
