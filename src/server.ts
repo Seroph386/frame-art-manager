@@ -5,11 +5,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
 import { ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
+import { ProviderRegistry } from './providers.ts';
 import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
-export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist) {
+export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry) {
+  const providers=registry??new ProviderRegistry();
+  if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
+  function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
@@ -29,44 +33,45 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     if (status === 500) console.error(error);
     return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error instanceof Error ? error.message : 'Invalid request' });
   });
-  app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:[library.provider.status()]}));
-  app.put<{Body:unknown}>('/api/providers/met', {bodyLimit:4096}, async req=>library.provider.update(req.body));
-  app.put<{Body:unknown}>('/api/providers/met/cache', {bodyLimit:1024}, async req=>library.provider.configureCache(req.body));
-  app.delete('/api/providers/met/cache', async ()=>library.provider.clearCache());
-  app.post('/api/providers/met/resume', async ()=>library.provider.resume());
-  app.post('/api/providers/met/test', async ()=>{ library.provider.assertEnabled(); await museum.testConnection(); return library.provider.status(); });
-  app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
+  app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:providers.list()}));
+  app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider', {bodyLimit:4096}, async req=>provider(req.params.provider).gateway.update(req.body));
+  app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/cache', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureCache(req.body));
+  app.delete<{Params:{provider:string}}>('/api/providers/:provider/cache', async req=>provider(req.params.provider).gateway.clearCache());
+  app.post<{Params:{provider:string}}>('/api/providers/:provider/resume', async req=>provider(req.params.provider).gateway.resume());
+  app.post<{Params:{provider:string}}>('/api/providers/:provider/test', async req=>{const p=provider(req.params.provider);p.gateway.assertEnabled();await p.client.testConnection();return p.gateway.status();});
+  app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds(), providerImports:library.providerImports() }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/original', async (req, reply) => {
     const item = library.original(req.params.id);
     if (!item) return reply.code(404).send({ error: 'Artwork not found' });
     return reply.type(item.artwork.format === 'PNG' ? 'image/png' : 'image/jpeg').send(item.bytes);
   });
-  app.get<{ Querystring: { q?: string; page?: string; scope?: string } }>('/api/discover', async (req, reply) => {
-    const { q, page = '0', scope = 'paintings' } = req.query;
+  app.get<{ Querystring: { q?: string; page?: string; scope?: string; provider?:string } }>('/api/discover', async (req, reply) => {
+    const { q, page = '0', scope = 'paintings', provider:providerId='met' } = req.query;
     if (typeof q !== 'string' || !q.trim() || q.length > 200 || !/^\d{1,3}$/.test(page) || Number(page) > 832 || !['all', 'paintings'].includes(scope)) {
       return reply.code(400).send({ error: 'Invalid search parameters' });
     }
-    library.provider.assertEnabled();
-    try { return await museum.searchAvailable(q, Number(page), scope === 'paintings', 3); }
+    const p=provider(providerId);p.gateway.assertEnabled();
+    try { return await p.client.searchAvailable(q, Number(page), scope === 'paintings', 3); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum request failed' }); }
   });
-  app.post<{ Params: { id: string } }>('/api/discover/:id/save', async (req, reply) => {
+  app.post<{ Params: { id: string };Querystring:{provider?:string} }>('/api/discover/:id/save', async (req, reply) => {
     const id = Number(req.params.id);
     if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(id) || id < 1) return reply.code(400).send({ error: 'Invalid object ID' });
-    const saved = library.savedMet(id);
+    const providerId=req.query.provider??'met';const p=provider(providerId);
+    const saved = library.savedProvider(providerId,id);
     if (saved) return saved;
-    library.provider.assertEnabled();
+    p.gateway.assertEnabled();
     let result;
-    try { result = await museum.download(id); }
+    try { result = await p.client.download(id); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum download failed' }); }
     const { artwork, bytes } = result;
-    return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: 'met' }, artwork);
+    return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: providerId }, artwork);
   });
-  app.get<{ Params:{id:string} }>('/api/discover/:id/preview', async (req,reply)=>{
+  app.get<{ Params:{id:string};Querystring:{provider?:string} }>('/api/discover/:id/preview', async (req,reply)=>{
     const id=Number(req.params.id);
     if(!/^\d+$/.test(req.params.id)||!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'Invalid object ID'});
-    library.provider.assertEnabled();
-    const bytes=await museum.preview(id);
+    const p=provider(req.query.provider??'met');p.gateway.assertEnabled();
+    const bytes=await p.client.preview(id);
     const info=await validateImage(bytes);
     return reply.header('Cache-Control','no-store').type(info.format==='PNG'?'image/png':'image/jpeg').send(bytes);
   });
