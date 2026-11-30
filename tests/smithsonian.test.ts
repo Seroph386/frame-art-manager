@@ -153,3 +153,46 @@ test('key configuration rejects unauthenticated remote settings and respects ext
     assert.equal(saved.statusCode,400);assert.match(saved.body,/external secret/);assert.ok(!saved.body.includes(key));
   }finally{await app.close();}
 });
+
+
+test('Smithsonian handles real SAAM-style legacy IDS records and does not forward arbitrary image parameters',async()=>{
+  const legacy='edanmdm:saam_1971.447.4';
+  const ark='edanmdm:saam_2';
+  const oldHttp='edanmdm:saam_3';
+  const rows=[
+    row(legacy,'CC0','https://ids.si.edu/ids/deliveryService?id=SAAM-1971.447.4_1'),
+    row(ark,'CC0','https://ids.si.edu/ids/deliveryService/id/ark:/65665/m3fixture'),
+    row(oldHttp,'CC0','http://ids.si.edu/ids/deliveryService?id=SAAM-fixture&max=90&format=tiff'),
+    row('edanmdm:saam_4','CC0','https://ids.si.edu/ids/deliveryService?id=https://example.org/a.jpg'),
+    row('edanmdm:saam_5','CC0','https://ids.si.edu/ids/deliveryService?id=SAFE&id=OTHER'),
+    row('edanmdm:saam_6','Usage conditions apply','https://ids.si.edu/ids/deliveryService?id=SAAM-restricted'),
+    row('edanmdm:saam_7','CC0','https://ids.si.edu.example.org/ids/deliveryService?id=SAFE')
+  ];
+  const client=new SmithsonianClient(()=>key,async(_spec,send)=>send(),async(input)=>{
+    const url=new URL(String(input));
+    assert.equal(url.searchParams.get('q'),'Studio Interior');
+    assert.equal(url.searchParams.get('rows'),'10');
+    return response({rowCount:rows.length,rows});
+  });
+  const result=await client.search('Studio Interior',0,true);
+  assert.deepEqual(result.items.map(a=>a.objectId),[legacy,ark,oldHttp]);
+  assert.equal(result.excluded.length,4);
+  for(const item of result.items){
+    const full=new URL(item.image),preview=new URL(item.preview);
+    assert.equal(full.protocol,'https:');
+    assert.equal(full.host,'ids.si.edu');
+    assert.equal(full.pathname,'/ids/deliveryService');
+    assert.deepEqual([...full.searchParams.keys()],['id','max']);
+    assert.equal(full.searchParams.get('max'),'4096');
+    assert.equal(preview.searchParams.get('max'),'800');
+  }
+  assert.equal(new URL(result.items[0].image).searchParams.get('id'),'SAAM-1971.447.4_1');
+  assert.equal(new URL(result.items[1].image).searchParams.get('id'),'ark:/65665/m3fixture');
+  await client.testConnection();
+});
+test('Smithsonian connection check rejects a successful but empty or entirely excluded search',async()=>{
+  for(const rows of [[],[row(id,'Usage conditions apply')]]){
+    const client=new SmithsonianClient(()=>key,async(spec,send)=>{assert.equal(spec.fresh,true);return send();},async()=>response({rowCount:rows.length,rows}));
+    await assert.rejects(client.testConnection(),/known-artwork test found no supported CC0 images/);
+  }
+});
