@@ -67,7 +67,8 @@ function ProviderPanel({status,busy,run,update,refresh,onChanged}:{status:Status
     <div className="provider-card">
       {error&&<p className="message error" role="alert">{error}</p>}{notice&&<p className="message" role="status">{notice}</p>}
       <div className="provider-basics">
-        <p className="muted">No registration or API key required. Disabling a provider keeps all previously imported artwork.</p>
+        <p className="muted">{status.policy.keyRequired?'A free personal API key is required. Disabling a provider keeps all previously imported artwork.':'No registration or API key required. Disabling a provider keeps all previously imported artwork.'}</p>
+        {status.policy.keyRequired&&<div className="provider-policy"><p>{status.configured?'API key configured on server.':'API key not configured. Mount your private key file using the Smithsonian Compose overlay, then recreate the container.'}</p><a href="https://api.data.gov/signup/" target="_blank" rel="noreferrer">Request free API key ↗</a><p className="muted">The key is never returned to the browser or included in backups.</p></div>}
         {status.policy.contactRequired&&<form className="provider-fields provider-contact" onSubmit={e=>{e.preventDefault();action(async()=>{update(await request<Status>(base+'/contact','PUT',{email}));setEmail('');onChanged();setNotice('Contact saved.');});}}>
           <label>Contact email <input type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} disabled={busy} placeholder={status.configured?'Configured — enter a replacement':'Enter contact email'}/></label>
           <p className="muted">Chicago requests a project name and contact email in its API headers. Stored locally and sent only to Chicago's metadata API.</p>
