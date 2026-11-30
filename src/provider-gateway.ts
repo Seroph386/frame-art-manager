@@ -53,13 +53,14 @@ export class ProviderGateway {
   private readonly clock:Clock;
   private readonly cache:ProviderCache;
   private readonly credential:()=>string|null;
+  private readonly credentialSource:()=> 'external'|'stored'|'none';
   private cacheEpoch=0;
   private cacheHits=0;
   private pending=new Map<string,Promise<Buffer>>();
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
-  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db,credential:()=>string|null=()=>null){this.credential=credential;this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
+  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db,credential:()=>string|null=()=>null,credentialSource:()=> 'external'|'stored'|'none'=()=>credential()?'external':'none'){this.credential=credential;this.credentialSource=credentialSource;this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
   get id(){return this.policy.id;}
   private migrateBudgets(){
     const prior=this.policy.id==='met'?[120,1000,30]:['chicago','cleveland'].includes(this.policy.id)?[30,600,20]:null;
@@ -118,6 +119,7 @@ export class ProviderGateway {
     if(typeof limit!=='number'||!Number.isInteger(limit)||limit<0||limit>MAX_CACHE_MIB)throw new ProviderError('Cache limit must be a whole number from 0 to 2048 MiB');
     this.cacheEpoch++;this.cache.setLimit(limit,this.clock.now());return this.status();
   }
+  credentialChanged(){this.generation++;this.cacheEpoch++;this.pending.clear();this.cache.clear();this.db.prepare('UPDATE provider_settings SET last_success=0 WHERE id=?').run(this.policy.id);return this.status();}
   clearCache(){this.cacheEpoch++;this.cache.clear();this.pending.clear();return this.status();}
   resume(){
     // Explicit administrator action clears a 403 block, never an active Retry-After.
@@ -139,7 +141,7 @@ export class ProviderGateway {
   status(){
     const now=this.clock.now(),r=this.row();
     const cache=this.cache.stats(now);
-    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,configured:(!this.policy.contactRequired||!!this.contact())&&(!this.policy.keyRequired||!!this.credential()),queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
+    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,credentialSource:this.policy.keyRequired?this.credentialSource():null,configured:(!this.policy.contactRequired||!!this.contact())&&(!this.policy.keyRequired||!!this.credential()),queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
   }
   assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');if(this.policy.keyRequired&&!this.credential())throw new ProviderError('Provider API key is not configured');if(this.policy.contactRequired&&!this.contact())throw new ProviderError('Provider contact email is not configured');}
   private check(){
