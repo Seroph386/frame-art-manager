@@ -1,11 +1,29 @@
 {
   "name": "frame-art-manager",
-  "version": "0.3.0-dev.1",
+  "version": "0.3.0-dev.2",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.16.0" },
+  "engines": {
+    "node": ">=22.16.0"
+  },
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "met:smoke": "node --experimental-strip-types src/met-smoke.ts"
+    "met:smoke": "node --experimental-strip-types src/met-smoke.ts",
+    "build": "vite build",
+    "start": "node --experimental-strip-types src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "fastify": "^5.12.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.34.5"
+  },
+  "devDependencies": {
+    "vite": "^7.3.0",
+    "typescript": "^5.9.3",
+    "@types/node": "^22.16.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
   }
 }
