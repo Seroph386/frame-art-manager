@@ -58,11 +58,15 @@ export async function prepareImage(bytes: Buffer, input: unknown) {
   let pipeline = sharp(data, { raw: { width: info.width, height: info.height, channels: 3 } })
     .extract(g.crop).resize(g.imageWidth, g.imageHeight, { fit: 'fill' });
   if (g.left || g.right || g.top || g.bottom) pipeline = pipeline.extend({ left: g.left, right: g.right, top: g.top, bottom: g.bottom, background: recipe.matte });
-  // Render geometry once. Grayscale is encoded as three-channel sRGB for display compatibility.
-  let canvas = pipeline;
-  if (recipe.grayscale) canvas = canvas.greyscale().toColourspace('srgb');
-  const rendered = await canvas.raw().toBuffer({ resolveWithObject: true });
+  // Render geometry once, then explicitly preserve three RGB channels for grayscale.
+  const rendered = await pipeline.toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
   if (rendered.info.width !== recipe.width || rendered.info.height !== recipe.height || rendered.info.channels !== 3) throw new PreparationError('Unexpected output geometry');
+  if (recipe.grayscale) {
+    for (let i = 0; i < rendered.data.length; i += 3) {
+      const y = Math.round(0.2126 * rendered.data[i] + 0.7152 * rendered.data[i + 1] + 0.0722 * rendered.data[i + 2]);
+      rendered.data[i] = rendered.data[i + 1] = rendered.data[i + 2] = y;
+    }
+  }
   for (let quality = recipe.quality; ; quality = Math.max(60, quality - 5)) {
     const output = await sharp(rendered.data, { raw: { width: recipe.width, height: recipe.height, channels: 3 } })
       .toColourspace('srgb').jpeg({ quality, progressive: false, chromaSubsampling: '4:2:0' }).toBuffer();
