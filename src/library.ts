@@ -123,9 +123,12 @@ export class Library {
   }
   createProviderGateway(policy:Policy,credential?:()=>string|null,credentialSource?:()=> 'external'|'stored'|'none'){return new ProviderGateway(this.db,policy,undefined,this.cacheDb,credential,credentialSource);}
   providerImports(){return this.db.prepare('SELECT provider_id,object_id,artwork_id,source_url,object_date,license FROM provider_imports ORDER BY provider_id,object_id').all() as {provider_id:string;object_id:string;artwork_id:string;source_url:string;object_date:string;license:string}[];}
-  savedProvider(provider:string,id:number|string):CatalogArtwork|null {
+  savedProviderOriginal(provider:string,id:number|string){
     const row=this.db.prepare('SELECT artwork_id FROM provider_imports WHERE provider_id=? AND object_id=?').get(provider,String(id));
-    return row?this.original(String(row.artwork_id))?.artwork??null:null;
+    return row?this.original(String(row.artwork_id)):null;
+  }
+  savedProvider(provider:string,id:number|string):CatalogArtwork|null {
+    return this.savedProviderOriginal(provider,id)?.artwork??null;
   }
   list(): CatalogArtwork[] {
     return this.db.prepare('SELECT * FROM artwork ORDER BY title, id').all() as CatalogArtwork[];
