@@ -45,7 +45,9 @@ test('renders exact bounded baseline JPEG, keeps source bytes and normalizes EXI
   assert.ok(result.bytes.length <= TARGET_BYTES);
   assert.equal(createHash('sha256').update(input).digest('hex'),digest);
   const {data} = await sharp(result.bytes).raw().toBuffer({resolveWithObject:true});
-  assert.ok(Math.abs(data[0]-data[1])<=2 && Math.abs(data[1]-data[2])<=2);
+  const center = (32 * 128 + 64) * 3;
+  assert.ok(Math.abs(data[center]-data[center+1])<=2 && Math.abs(data[center+1]-data[center+2])<=2);
+  assert.ok(data[center] > 50 && data[center] < 150);
   const oriented = await sharp(input).jpeg().withMetadata({orientation:6}).toBuffer();
   const rotated = await prepareImage(oriented, recipe);
   assert.equal(rotated.sourceWidth,192);
