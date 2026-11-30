@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -66,7 +66,20 @@ test('studio persists distinct versions, gates downloads on approval, and preser
   const profiles = await app.inject({url:'/api/preparation/profiles',headers});
   assert.equal(profiles.statusCode,200);
   assert.equal(profiles.json().presets[0].width,3840);
-  const prepare = async (payload: object) => app.inject({method:'POST',url:base+'/prepare',headers,payload});
+  const previewRecipe = async (payload: object) => app.inject({method:'POST',url:base+'/prepare/preview',headers,payload});
+  const prepare = async (payload: object) => {
+    const preview = await previewRecipe(payload);
+    if (preview.statusCode !== 200) return preview;
+    const metadata = JSON.parse(String(preview.headers['x-preparation-metadata']));
+    return app.inject({method:'POST',url:base+'/prepare',headers,payload:{recipe:payload,sha256:metadata.sha256}});
+  };
+  const transient = await previewRecipe(recipe);
+  assert.equal(transient.statusCode,200,transient.body);
+  assert.equal((await previewRecipe({...recipe,zoom:125})).statusCode,200);
+  assert.equal((await app.inject({url:base+'/derivatives',headers})).json().items.length,0);
+  assert.deepEqual(readdirSync(join(root,'prepared')),[]);
+  assert.equal((await app.inject({method:'POST',url:base+'/prepare',headers,payload:{recipe,sha256:'0'.repeat(64)}})).statusCode,400);
+  assert.equal((await app.inject({method:'POST',url:base+'/prepare',headers,payload:recipe})).statusCode,400);
   const response = await prepare(recipe);
   assert.equal(response.statusCode,200,response.body);
   const draft = response.json();
@@ -85,6 +98,7 @@ test('studio persists distinct versions, gates downloads on approval, and preser
   assert.equal((await app.inject({method:'POST',url:path+'/approval',headers,payload:{approved:'yes'}})).statusCode,400);
   const approval = await app.inject({method:'POST',url:path+'/approval',headers,payload:{approved:true}});
   assert.equal(approval.json().approved,true);
+  assert.equal((await app.inject({method:'DELETE',url:path,headers})).statusCode,400);
   const download = await app.inject({url:path+'/download',headers});
   assert.equal(download.statusCode,200);
   assert.deepEqual(download.rawPayload,preview.rawPayload);
@@ -92,8 +106,12 @@ test('studio persists distinct versions, gates downloads on approval, and preser
   assert.equal((await app.inject({url:path+'/download',headers})).statusCode,403);
   assert.equal((await app.inject({url:base+'/derivatives',headers})).json().items.length,2);
   assert.deepEqual(readFileSync(join(root,'originals',art.id+'.png')),bytes);
+  assert.equal((await app.inject({method:'DELETE',url:path,headers})).statusCode,200);
+  assert.equal(existsSync(join(root,'prepared',draft.id+'.jpg')),false);
+  assert.equal((await app.inject({url:path+'/preview',headers})).statusCode,404);
+  assert.deepEqual(readFileSync(join(root,'originals',art.id+'.png')),bytes);
   const reopened = new Library(root);
-  try { assert.equal(reopened.derivatives(art.id).length,2); assert.deepEqual(reopened.preparedImage(draft.id)?.bytes,preview.rawPayload); } finally { reopened.close(); }
+  try { assert.equal(reopened.derivatives(art.id).length,1); assert.ok(reopened.preparedImage(other.json().id)); } finally { reopened.close(); }
 });
 test('real 4K output uses a matte instead of upscaling a small source', async () => {
   const result = await prepareImage(await source(), DEFAULT_RECIPE);
@@ -102,4 +120,35 @@ test('real 4K output uses a matte instead of upscaling a small source', async ()
   assert.ok(result.bytes.length <= TARGET_BYTES);
   const meta = await sharp(result.bytes).metadata();
   assert.deepEqual([meta.width,meta.height],[3840,2160]);
+});
+
+test('independent trim, zoom, asymmetric matte and explicit upscaling', async () => {
+  const r = parseRecipe({...DEFAULT_RECIPE,width:200,height:120,fit:'contain',trim:{left:10,right:20,top:10,bottom:20},zoom:200,matteEdges:{left:10,right:30,top:5,bottom:15}});
+  const g = geometry(400,200,r);
+  assert.deepEqual(g.crop,{left:110,top:55,width:140,height:70});
+  assert.equal(g.imageWidth,140);
+  assert.equal(g.imageHeight,70);
+  assert.deepEqual([g.left,g.right,g.top,g.bottom],[20,40,20,30]);
+  assert.equal(g.upscaled,false);
+  assert.throws(()=>parseRecipe({...r,matteEdges:{left:100,right:100,top:0,bottom:0}}),/Invalid/);
+  assert.throws(()=>parseRecipe({...r,zoom:301}),/Invalid/);
+  assert.throws(()=>parseRecipe({...r,trim:{left:46,right:0,top:0,bottom:0}}),/Invalid/);
+  const scaled = await prepareImage(await source(),{...DEFAULT_RECIPE,width:384,height:256,fit:'cover',zoom:150,allowUpscale:true});
+  assert.equal(scaled.geometry.upscaled,true);
+  assert.deepEqual([(await sharp(scaled.bytes).metadata()).width,(await sharp(scaled.bytes).metadata()).height],[384,256]);
+});
+test('trim removes a synthetic photographed frame on all four sides', async () => {
+  const framed = await sharp({create:{width:200,height:160,channels:3,background:'#008000'}})
+    .extend({left:20,right:20,top:20,bottom:20,background:'#ff0000'}).png().toBuffer();
+  const r = {...DEFAULT_RECIPE,width:160,height:128,fit:'cover' as const,trim:{left:10,right:10,top:10,bottom:10},zoom:105};
+  const result = await prepareImage(framed,r);
+  const {data,info} = await sharp(result.bytes).raw().toBuffer({resolveWithObject:true});
+  for(const [x,y] of [[0,0],[info.width-1,0],[0,info.height-1],[info.width-1,info.height-1]]) {
+    const i=(y*info.width+x)*3;
+    assert.ok(data[i]<25 && data[i+1]>100 && data[i+2]<25);
+  }
+});
+test('old recipes remain readable with neutral defaults', () => {
+  const {zoom,trim,matteEdges,allowUpscale,...legacy} = DEFAULT_RECIPE;
+  assert.deepEqual(parseRecipe(legacy),DEFAULT_RECIPE);
 });
