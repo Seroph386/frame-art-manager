@@ -21,7 +21,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 function App() {
   const [providers,setProviders]=useState<ProviderStatus[]|null>(null);
   const [providerId,setProviderId]=useState('met');
-  const enabled=providers?.filter(p=>p.settings.enabled)??[];
+  const enabled=providers?.filter(p=>p.settings.enabled&&p.configured)??[];
   const activeProvider=enabled.find(p=>p.policy.id===providerId)??enabled[0];
   const metEnabled=providers===null?null:!!activeProvider;
   const refreshProviders=async()=>setProviders((await api<{items:ProviderStatus[]}>('/api/providers')).items);
