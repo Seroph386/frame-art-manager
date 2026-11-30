@@ -1,7 +1,13 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import type { DatabaseSync } from 'node:sqlite';
 import { ProviderCache, MAX_CACHE_MIB } from './provider-cache.ts';
 
 export class ProviderError extends Error {}
+// Only read-only thumbnail requests participate; explicit imports are never cancelled.
+const previewContext=new AsyncLocalStorage<AbortSignal>();
+export function withPreviewSignal<T>(signal:AbortSignal,work:()=>Promise<T>):Promise<T>{return previewContext.run(signal,work);}
+type PendingRequest={work:Promise<Buffer>;subscribers:Set<AbortSignal|undefined>};
+const wanted=(subscribers:Set<AbortSignal|undefined>)=>[...subscribers].some(signal=>!signal?.aborted);
 export const MET_POLICY = {
   id: 'met', name: 'Metropolitan Museum of Art', authentication: 'none', rights: 'CC0 public-domain images only',
   documentation: 'https://metmuseum.github.io/#access-to-the-api', terms: 'https://www.metmuseum.org/policies/terms-and-conditions',
@@ -56,7 +62,7 @@ export class ProviderGateway {
   private readonly credentialSource:()=> 'external'|'stored'|'none';
   private cacheEpoch=0;
   private cacheHits=0;
-  private pending=new Map<string,Promise<Buffer>>();
+  private pending=new Map<string,PendingRequest>();
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
@@ -157,8 +163,9 @@ export class ProviderGateway {
     const prefix=spec.kind==='metadata'?(this.policy.metadataPrefix??(met?'/public/collection/':'')):(this.policy.imagePrefix??'/');
     if(!host||!prefix||u.protocol!=='https:'||u.username||u.password||u.hash||u.host!==host||!u.pathname.startsWith(prefix))throw new ProviderError('Untrusted provider URL');
   }
-  private async execute(spec:RequestSpec,send:()=>Promise<Buffer>,generation:number){
+  private async execute(spec:RequestSpec,send:()=>Promise<Buffer>,generation:number,subscribers:Set<AbortSignal|undefined>){
     for(;;){
+      if(!wanted(subscribers))throw new ProviderError('Preview no longer requested');
       if(generation!==this.generation)throw new ProviderError('Provider configuration changed; retry');
       this.check();
       const now=this.clock.now(),s=this.settings(),u=this.usage(now);
@@ -193,6 +200,8 @@ export class ProviderGateway {
   cachedMetadata=(url:string):Buffer|null=>{this.validate({url,kind:'metadata'});this.check();const hit=this.cache.get('metadata:'+url,this.clock.now());if(hit)this.cacheHits++;return hit;};
   request:ProviderTransport=async(spec,send)=>{
     this.validate(spec);this.check();
+    const signal=previewContext.getStore();
+    if(signal?.aborted)throw new ProviderError('Preview no longer requested');
     const key=spec.kind+':'+spec.url;
     const now=this.clock.now();
     const cacheable=!spec.fresh&&spec.kind!=='download';
@@ -200,21 +209,22 @@ export class ProviderGateway {
       const hit=this.cache.get(key,now);
       if(hit){this.cacheHits++;return hit;}
       const running=this.pending.get(key);
-      if(running){this.cacheHits++;return running;}
+      if(running){running.subscribers.add(signal);this.cacheHits++;return running.work;}
     }
     if(this.queued>=MAX_QUEUE)throw new ProviderError('Provider request queue is full; retry shortly');
     this.queued++;
     const generation=this.generation,epoch=this.cacheEpoch;
-    const work=this.tail.then(()=>this.execute(spec,send,generation)).then(bytes=>{
+    const subscribers=new Set<AbortSignal|undefined>([signal]);
+    const work=this.tail.then(()=>this.execute(spec,send,generation,subscribers)).then(bytes=>{
       if(cacheable&&generation===this.generation&&epoch===this.cacheEpoch){
-        const ttl=spec.kind==='preview'?7*DAY:new URL(spec.url).pathname.endsWith('/search')?15*MINUTE:DAY;
+        const ttl=spec.kind==='preview'?7*DAY:(new URL(spec.url).pathname.endsWith('/search')||(this.id==='cleveland'&&new URL(spec.url).pathname==='/api/artworks'))?15*MINUTE:DAY;
         const now=this.clock.now();
         this.cache.put(key,bytes,now+Math.min(ttl,spec.cacheMaxAgeMs??ttl),now);
       }
       return bytes;
-    }).finally(()=>{this.queued--;if(this.pending.get(key)===work)this.pending.delete(key);});
+    }).finally(()=>{this.queued--;if(this.pending.get(key)?.work===work)this.pending.delete(key);});
     this.tail=work.catch(()=>{});
-    if(cacheable)this.pending.set(key,work);
+    if(cacheable)this.pending.set(key,{work,subscribers});
     return work;
   };
 }
