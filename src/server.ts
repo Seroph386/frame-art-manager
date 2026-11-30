@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
-import { ProviderError } from './provider-gateway.ts';
+import { ChicagoClient } from './chicago.ts';
+import { CHICAGO_POLICY, ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { ProviderRegistry } from './providers.ts';
 import { CollectionError } from './collections.ts';
@@ -13,6 +14,7 @@ const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
 export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist, registry?:ProviderRegistry) {
   const providers=registry??new ProviderRegistry();
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
+  if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   app.addHook('onRequest', async (req, reply) => {
@@ -35,6 +37,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   });
   app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:providers.list()}));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider', {bodyLimit:4096}, async req=>provider(req.params.provider).gateway.update(req.body));
+  app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/contact', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureContact(req.body));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/cache', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureCache(req.body));
   app.delete<{Params:{provider:string}}>('/api/providers/:provider/cache', async req=>provider(req.params.provider).gateway.clearCache());
   app.post<{Params:{provider:string}}>('/api/providers/:provider/resume', async req=>provider(req.params.provider).gateway.resume());
