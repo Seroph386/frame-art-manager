@@ -7,7 +7,7 @@ An open-source, local-first application for discovering, importing, preparing, c
 ## Components
 
 - TypeScript on Node.js for the backend and source adapters, initially using native Fetch with bounded responses and injectable transport.
-- Target Fastify API, React/Vite frontend and Sharp/libvips image processing. These are planned components, not yet implemented.
+- Fastify API, React/Vite frontend and Sharp/libvips image validation are implemented in the migration preview. The new writable library is separate from the legacy library by default. Full image preparation and export are future increments.
 - SQLite catalog and configurable filesystem storage for originals and derivatives. Preserve originals and record attribution, license, hashes and provenance.
 - Museum discovery (Met Open Access initially), generated artwork and explicit personal imports.
 - Review and approval before export or publishing. Support crop-to-fill and preserve-composition options. Prefer 3840x2160, minimum 1920x1080 for full-screen 16:9 derivatives.
