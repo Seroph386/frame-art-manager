@@ -4,20 +4,31 @@ Local-first decorative artwork management for Samsung Frame TVs.
 
 ## TypeScript migration preview
 
-The new TypeScript museum adapter is runnable on Node 22.16+ (Node 24 LTS recommended). The existing Python gallery is retained until migration parity is established. No npm dependencies are needed for this first increment.
+The new TypeScript museum adapter is runnable on Node 22.16+ (Node 24 LTS recommended). The existing Python gallery is retained until migration parity is established. The TypeScript web preview uses Fastify, React/Vite, Sharp and SQLite. The web preview stores its own dedicated library under data-ts/ by default; it does not migrate or open the Python library automatically.
 
 ```sh
+npm install
+npm run typecheck
+npm run build
 npm test
+npm start
+```
+
+Open http://127.0.0.1:8080. Discover artwork, inspect previews, save verified Met originals, browse your gallery and import personal/generated PNG/JPEG files. This is a loopback-only development preview; no HA or TV operations. Use a dedicated writable library directory (absolute path, no symbolic links or protected paths); never point it at a shared media root or existing reminder art. Stop the legacy application before making a clean copy for any migration checks. The npm lockfile must be reviewed and committed before promoting the preview.
+
+Museum CLI diagnostics remain available separately:
+
+```sh
 npm run met:smoke -- Monet
 npm run met:smoke -- Monet --pages 5
 npm run met:smoke -- "Claude Monet" --page 2 --pages 1
 ```
 
-[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. The TypeScript web application is not yet implemented.
+[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. CI also installs dependencies, checks TypeScript and builds the web interface. Studio, collections, export and television integration remain unimplemented.
 
 ### Catalog compatibility
 
-`src/catalog.ts` reads the existing Python SQLite schema and content-addressed PNG/JPEG originals without creating or altering the catalog. It supports legacy catalogs with and without museum provenance, rejects protected paths and symlinks, and verifies the SHA-256 when reading an original. Use only a clean, stopped copy of a dedicated decorative artwork library; do not open a live database or a shared media root. Node's built-in `node:sqlite` is currently used to avoid adding a database dependency during migration; on Node 22 it may emit an experimental-feature warning. The new catalog is read-only; import and image decoding are not yet ported. Offline compatibility tests use synthetic data.
+`src/catalog.ts` reads the existing Python SQLite schema and content-addressed PNG/JPEG originals without creating or altering the catalog. It supports legacy catalogs with and without museum provenance, rejects protected paths and symlinks, and verifies the SHA-256 when reading an original. Use only a clean, stopped copy of a dedicated decorative artwork library; do not open a live database or a shared media root. Node's built-in `node:sqlite` is currently used to avoid adding a database dependency during migration; on Node 22 it may emit an experimental-feature warning. The compatibility reader remains read-only; the new writable library uses the same schema and independently validates imports with Sharp. Existing user catalog migration has not been tested. Offline compatibility tests use synthetic data.
 
 ## Legacy Python development preview (devl)
 
