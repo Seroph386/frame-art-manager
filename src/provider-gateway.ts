@@ -5,14 +5,14 @@ export class ProviderError extends Error {}
 export const MET_POLICY = {
   id: 'met', name: 'Metropolitan Museum of Art', authentication: 'none', rights: 'CC0 public-domain images only',
   documentation: 'https://metmuseum.github.io/#access-to-the-api', terms: 'https://www.metmuseum.org/policies/terms-and-conditions',
-  reviewed: '2026-11-29', publishedLimit: '80 requests/second (metadata API guidance)',
-  ceilings: { perMinute:120, perDay:1000, imagesPerMinute:30 }, minIntervalMs:500, imageIntervalMs:2000,
+  reviewed: '2026-11-30', publishedLimit: '80 requests/second (metadata API guidance)',
+  ceilings: { perMinute:300, perDay:3000, imagesPerMinute:60 }, minIntervalMs:150, imageIntervalMs:1000,
 } as const;
 export const CHICAGO_POLICY = {
   id:'chicago',name:'Art Institute of Chicago',authentication:'none',rights:'CC0 public-domain images only',
   documentation:'https://api.artic.edu/docs/',terms:'https://www.artic.edu/terms',
   reviewed:'2026-11-30',publishedLimit:'60 requests/minute (anonymous metadata API)',
-  ceilings:{perMinute:30,perDay:600,imagesPerMinute:20},minIntervalMs:2000,imageIntervalMs:3000,
+  ceilings:{perMinute:50,perDay:2000,imagesPerMinute:45},minIntervalMs:1250,imageIntervalMs:1250,
   metadataHost:'api.artic.edu',metadataPrefix:'/api/v1/artworks',imageHost:'www.artic.edu',imagePrefix:'/iiif/2/',
   contactRequired:true,
 } as const;
@@ -20,7 +20,7 @@ export const CLEVELAND_POLICY = {
   id:'cleveland',name:'Cleveland Museum of Art',authentication:'none',rights:'CC0 public-domain images only',
   documentation:'https://openaccess-api.clevelandart.org/',terms:'https://www.clevelandart.org/terms-and-conditions',
   reviewed:'2026-11-30',publishedLimit:'No numeric limit published in reviewed API documentation',
-  ceilings:{perMinute:30,perDay:600,imagesPerMinute:20},minIntervalMs:2000,imageIntervalMs:3000,
+  ceilings:{perMinute:60,perDay:2000,imagesPerMinute:40},minIntervalMs:1000,imageIntervalMs:1500,
   metadataHost:'openaccess-api.clevelandart.org',metadataPrefix:'/api/artworks',imageHost:'openaccess-cdn.clevelandart.org',imagePrefix:'/',
 } as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
@@ -29,7 +29,8 @@ export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheM
 export type ProviderTransport = (spec:RequestSpec, send:()=>Promise<Buffer>)=>Promise<Buffer>;
 export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_settings (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, per_minute INTEGER NOT NULL, per_day INTEGER NOT NULL, images_per_minute INTEGER NOT NULL, cooldown_until INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0);
- INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES('met',1,120,1000,30);
+ INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES('met',1,300,3000,60);
+ CREATE TABLE IF NOT EXISTS provider_policy_revisions (provider_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS provider_contacts (provider_id TEXT PRIMARY KEY, email TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
@@ -49,8 +50,23 @@ export class ProviderGateway {
   private tail:Promise<unknown>=Promise.resolve();
   private queued=0;
   private generation=0;
-  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);}
+  constructor(db:DatabaseSync, policy:Policy=MET_POLICY, clock:Clock=systemClock,cacheDb:DatabaseSync=db){this.db=db;this.policy=policy;this.clock=clock;this.cache=new ProviderCache(cacheDb,policy.id);this.db.prepare('INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES(?,?,?,?,?)').run(policy.id,policy.id==='met'?1:0,policy.ceilings.perMinute,policy.ceilings.perDay,policy.ceilings.imagesPerMinute);this.migrateBudgets();}
   get id(){return this.policy.id;}
+  private migrateBudgets(){
+    const prior=this.policy.id==='met'?[120,1000,30]:['chicago','cleveland'].includes(this.policy.id)?[30,600,20]:null;
+    if(!prior)return;
+    // Apply once, and only to an unchanged complete legacy budget tuple.
+    this.db.exec('BEGIN IMMEDIATE');
+    try{
+      const revision=this.db.prepare('SELECT revision FROM provider_policy_revisions WHERE provider_id=?').get(this.id);
+      if(!revision){
+        const c=this.policy.ceilings;
+        this.db.prepare('UPDATE provider_settings SET per_minute=?,per_day=?,images_per_minute=? WHERE id=? AND per_minute=? AND per_day=? AND images_per_minute=?').run(c.perMinute,c.perDay,c.imagesPerMinute,this.id,...prior);
+        this.db.prepare('INSERT INTO provider_policy_revisions(provider_id,revision) VALUES(?,1)').run(this.id);
+      }
+      this.db.exec('COMMIT');
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
   private row(){
     return this.db.prepare('SELECT * FROM provider_settings WHERE id=?').get(this.policy.id)!;
   }
