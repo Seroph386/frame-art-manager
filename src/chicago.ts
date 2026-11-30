@@ -67,9 +67,12 @@ export class ChicagoClient implements ArtworkProvider{
     return result.artwork;
   }
   private searchUrl(query:string,page:number,paintings:boolean,limit=PAGE_SIZE){
-    const filter:unknown[]=[{term:{is_public_domain:true}},{exists:{field:'image_id'}}];
-    if(paintings)filter.push({match_phrase:{artwork_type_title:'Painting'}});
-    const params=new URLSearchParams({q:query,query:JSON.stringify({bool:{filter}}),fields:FIELDS,limit:String(limit),page:String(page+1)});
+    const params=new URLSearchParams({fields:FIELDS,limit:String(limit),page:String(page+1)});
+    params.set('query[bool][must][0][multi_match][query]',query);
+    for(const [i,field] of ['title^3','artist_title^2','artist_display','subject_titles','term_titles','style_title'].entries())params.set('query[bool][must][0][multi_match][fields]['+i+']',field);
+    params.set('query[bool][filter][0][term][is_public_domain]','true');
+    params.set('query[bool][filter][1][exists][field]','image_id');
+    if(paintings)params.set('query[bool][filter][2][match_phrase][artwork_type_title]','Painting');
     return BASE+'/search?'+params;
   }
   async search(query:string,page=0,paintings=true):Promise<DiscoveryPage>{
