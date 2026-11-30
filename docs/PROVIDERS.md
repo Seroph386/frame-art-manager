@@ -1,6 +1,6 @@
 # Provider configuration and responsible API usage
 
-Accepted product requirements; implementation follows the initial artwork preparation milestone. This document is not a claim that these providers or controls already exist.
+Accepted product requirements. Initial implementation: The Met settings, local usage, bounded in-memory metadata/preview cache, same-origin preview proxy, persistent rolling request budgets and cooldown. Additional providers, credential storage, generic provenance and remote access remain future work.
 
 ## Settings > Artwork providers
 
@@ -16,11 +16,11 @@ Use a conservative application ceiling below every verified upstream limit for t
 
 ## Initial policy examples (reviewed 2026-11-29)
 
-These are design defaults to validate during implementation, not active limits. Document limits per endpoint and account tier at provider onboarding.
+The Met limits below are now enforced in the local application; other rows are design defaults to validate during implementation. Document limits per endpoint and account tier at provider onboarding.
 
 | Provider | Published metadata guidance | Proposed app default / ceiling | Documentation |
 |---|---|---|---|
-| The Met | 80 requests/sec; no key | 2 requests/sec, concurrency 2; also cap 120/min and 1000/day | https://metmuseum.github.io/#access-to-the-api |
+| The Met | 80 requests/sec; no key | 2 requests/sec (500 ms minimum start interval), concurrency 1; also cap 120/min and 1000/rolling 24h; images 30/min and 2s minimum interval | https://metmuseum.github.io/#access-to-the-api |
 | Art Institute of Chicago | 60 requests/min anonymously; no key | 30/min, concurrency 1; minimum 2 seconds between requests | https://api.artic.edu/docs/#authentication |
 | Cleveland Museum of Art | No numeric request rate identified in API docs | Provisional 30/min, concurrency 1 | https://openaccess-api.clevelandart.org/ |
 | Rijksmuseum | No numeric request rate identified in Search API docs; no key for Search | Provisional 30/min, concurrency 1 | https://data.rijksmuseum.nl/docs/search/ |
@@ -34,4 +34,8 @@ Show enabled status, documentation and terms links, policy review date, authenti
 
 ## Implementation sequence and acceptance
 
-After initial studio, introduce a provider registry and normalized interface (search, metadata, rights, preview, download), generic provider-scoped provenance and migration of existing Met records without losing originals. Build settings, secret management, limiter and cache around Met first. Test enabled/disabled routing, limits under concurrency, cancellation, retry/reset behavior, cache coalescing, credential redaction, safe URLs, permissions and rights checks with offline fixtures and controlled clocks. Add Chicago, then Cleveland; expand only once each provider meets these acceptance criteria. Do not require other providers or HA to use the local library.
+After initial studio and collection management, introduce a provider registry and normalized interface (search, metadata, rights, preview, download), generic provider-scoped provenance and migration of existing Met records without losing originals. Build settings, secret management, limiter and cache around Met first. Test enabled/disabled routing, limits under concurrency, cancellation, retry/reset behavior, cache coalescing, credential redaction, safe URLs, permissions and rights checks with offline fixtures and controlled clocks. Add Chicago, then Cleveland; expand only once each provider meets these acceptance criteria. Do not require other providers or HA to use the local library.
+
+## Implemented Met pilot
+
+Settings and rolling 24-hour/minute request events live in the existing SQLite database. Every request in the application is admitted by a single-process serialized gateway before sending; limits are checked again at dispatch, including after settings changes. No automatic retries or background polling. 403 requires explicit resume; 429 persists a cooldown of at least 60 seconds and respects a longer Retry-After. One fresh metadata request tests connectivity. In-memory cache is bounded to 64 MiB/512 entries, metadata TTL 5 minutes and preview TTL 30 minutes; cache hits reset on restart, request counts do not. Fresh import metadata bypasses and invalidates cached metadata; an already saved original can be reused without contacting the provider. Browser previews use a same-origin object-ID route; only fixed trusted Met hosts are contacted, and image content is validated. The standalone developer smoke CLI and injected offline test clients are separate from the app gateway. The Met needs no credentials. Key-based provider storage, generic provider provenance, cancellation of in-flight work and cross-process coordination are not implemented. Disabling prevents new network requests; an already dispatched request may finish. Only one running application instance per library is supported.
