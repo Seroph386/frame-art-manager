@@ -15,7 +15,7 @@ Backups are stored in a managed backups directory inside the dedicated library v
 
 1. Select Upload and verify to import a .fam-backup from the browser, or select a backup already in the list. Upload does not change the live catalog.
 2. Select Review restore. The application checks file integrity and compares the incoming catalog against the current library.
-3. Review all collisions. Choose Keep current or Use backup for each, or apply a choice to all. Identical items need no decision. Current-only items are preserved; new backup items are imported.
+3. Review all collisions. Choose Keep current or Use backup for each, or apply a choice to all. For matching collection IDs, Merge memberships combines both membership sets while retaining current name and description. Identical items need no decision. Current-only items are preserved; new backup items are imported.
 4. Optionally enable restoration of access tokens missing from the current library. This is off by default.
 5. Select Restore library and confirm. The app first creates a separate recovery backup of the current library, then merges the reviewed records and verified images. A changed plan must be reviewed again. The library and settings are refreshed after success.
 
@@ -25,7 +25,7 @@ Collision rules:
 |---|---|
 | Same original hash, different metadata | Choose current or backup title, artist, source and rights; reuse the original bytes |
 | Same prepared version, different approval or details | Choose current or backup record; identical prepared bytes are reused |
-| Same collection ID, changed metadata or membership | Choose current or backup collection record and its complete membership; artwork itself is not deleted |
+| Same collection ID, changed metadata or membership | Choose current or backup collection record and its complete membership, or Merge memberships to preserve current metadata and union both membership sets; artwork itself is not deleted |
 | Different collection IDs with the same name | Keep both IDs and their memberships; choose which retains the original name, rename the other with a unique suffix |
 | Provider settings/contact/cache preference | Choose current or backup values; retain stricter access pauses and cooldowns, preserve recent usage accounting |
 | Same museum object associated with different provenance | Choose the association to retain; both artwork originals remain |
