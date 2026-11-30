@@ -96,7 +96,7 @@ function ProviderPanel({status,busy,run,update,refresh,onChanged}:{status:Status
               <label>All requests / rolling 24h<input type="number" min={1} max={status.policy.ceilings.perDay} required value={budgets.perDay} onChange={e=>change('perDay',Number(e.target.value))}/><small>App ceiling: {status.policy.ceilings.perDay}</small></label>
               <label>Image requests / minute<input type="number" min={1} max={status.policy.ceilings.imagesPerMinute} required value={budgets.imagesPerMinute} onChange={e=>change('imagesPerMinute',Number(e.target.value))}/><small>App ceiling: {status.policy.ceilings.imagesPerMinute}</small></label>
             </div>
-            <p className="muted">One upstream request at a time, at least {status.policy.minIntervalMs} ms between requests and {status.policy.imageIntervalMs/1000} seconds between images. All network requests count, including failed requests.</p>
+            <p className="muted">One upstream request at a time, at least {status.policy.minIntervalMs} ms between requests and {status.policy.imageIntervalMs/1000} seconds between images.{status.policy.metadataIntervalMs?' Metadata requests are spaced at least '+status.policy.metadataIntervalMs/1000+' seconds apart.':''} All network requests count, including failed requests.</p>
             <div className="toolbar"><button className="primary" disabled={!dirty}>Save request limits</button><button type="button" disabled={!dirty} onClick={()=>setBudgets(status.settings)}>Discard edits</button></div>
           </fieldset>
         </form>
