@@ -7,6 +7,7 @@ import type { ProviderGateway } from './provider-gateway.ts';
 import { Studio } from './studio.tsx';
 import { CollectionWorkspace } from './collection-workspace.tsx';
 import { ProviderWorkspace } from './provider-workspace.tsx';
+import { BackupWorkspace } from './backup-workspace.tsx';
 import { AssetAccessWorkspace } from './asset-access-workspace.tsx';
 import './ui.css';
 
@@ -103,7 +104,7 @@ function App() {
     <main><header><div><div className="eyebrow">FRAME ART MANAGER</div><h1>{displayTitle}</h1><p className="muted">{view==='settings'?'Configure artwork sources and responsible API usage.':view==='discover'?'Explore public-domain museum collections.':view==='collections'?'Organize artwork into reusable groups for display rotations.':view==='gallery'?'Keep the art you love, ready for your next display.':view==='studio'?'Prepare and review display-ready versions.':'Preserve your original, with its attribution and rights information.'}</p></div><button className="primary" disabled={busy} onClick={()=>go(view==='gallery'?'discover':'gallery')}>{view==='gallery'?'Discover artwork':'View gallery'} · {catalog.items.length}</button></header>
     {error&&<div role="alert" className="message error">{error}</div>}
     {notice&&<div role="status" className="message">{notice}</div>}
-    {view==='settings'&&<><ProviderWorkspace onChanged={()=>{setSearch(null);setSelected(null);void refreshProviders().catch(e=>setError(String(e.message)));}}/><AssetAccessWorkspace/></>}
+    {view==='settings'&&<><ProviderWorkspace onChanged={()=>{setSearch(null);setSelected(null);void refreshProviders().catch(e=>setError(String(e.message)));}}/><AssetAccessWorkspace/><BackupWorkspace onRestored={()=>{setSearch(null);setSelected(null);void refresh().catch(e=>setError(String(e.message)));void refreshProviders().catch(e=>setError(String(e.message)));}}/></>}
     {view==='discover'&&hasProviders!==true&&<div className="empty"><h2>{hasProviders===false?'No artwork provider is enabled':'Loading provider configuration'}</h2><p>Enable an artwork provider in Settings to search.</p><button onClick={()=>go('settings')}>Artwork providers</button></div>}
     {view==='discover'&&hasProviders===true&&<>
       <section className="hero"><div><span className="eyebrow">MUSEUM COLLECTIONS · OPEN ACCESS</span><h2>Find art worth living with.</h2><p>Explore paintings by subject, artist or title. Save verified open-access originals into your own collection.</p></div><div className="frame" aria-hidden="true"/></section>
