@@ -1,3 +1,4 @@
+import {SearchMetadataIndex} from './search-metadata.ts';
 import type { ArtworkProvider, ProviderArtwork, ExcludedArtwork, DiscoveryPage, DiscoveryResult } from './providers.ts';
 import type { ProviderTransport, RequestSpec, RequestKind } from './provider-gateway.ts';
 import { MetError } from './met.ts';
@@ -39,7 +40,8 @@ export class ChicagoClient implements ArtworkProvider{
   private readonly contact:()=>string|null;
   private readonly transport:ProviderTransport;
   private readonly request:typeof fetch;
-  constructor(contact:()=>string|null,transport:ProviderTransport,request:typeof fetch=fetch){this.contact=contact;this.transport=transport;this.request=request;}
+  private readonly searchPages:SearchMetadataIndex;
+  constructor(contact:()=>string|null,transport:ProviderTransport,request:typeof fetch=fetch,cachedMetadata:(url:string)=>Buffer|null=()=>null){this.searchPages=new SearchMetadataIndex(cachedMetadata);this.contact=contact;this.transport=transport;this.request=request;}
   private get(url:string,kind:RequestKind,fresh=false){
     const spec:RequestSpec={url,kind,fresh};
     return this.transport(spec,async()=>{
@@ -78,7 +80,8 @@ export class ChicagoClient implements ArtworkProvider{
   async search(query:string,page=0,paintings=true):Promise<DiscoveryPage>{
     query=query.trim();
     if(!query||query.length>200||!Number.isInteger(page)||page<0||page>MAX_PAGE)throw new MetError('Invalid Chicago search or page (maximum 1,000 results)');
-    const response=await this.json(this.searchUrl(query,page,paintings));
+    const url=this.searchUrl(query,page,paintings);
+    const response=await this.json(url);
     const pagination=record(response.pagination),total=pagination.total;
     if(typeof total!=='number'||!Number.isSafeInteger(total)||total<0||!Array.isArray(response.data)||response.data.length>PAGE_SIZE)throw new MetError('Invalid Chicago search response');
     const items:ProviderArtwork[]=[],excluded:ExcludedArtwork[]=[],failures:DiscoveryPage['failures']=[];
@@ -90,7 +93,7 @@ export class ChicagoClient implements ArtworkProvider{
       // Verify every returned record, regardless of server-side filtering.
       if(paintings&&obj.artwork_type_title!=='Painting')continue;
       const result=normalize(obj);
-      if('artwork' in result)items.push(result.artwork);else excluded.push(result.excluded);
+      if('artwork' in result){items.push(result.artwork);this.searchPages.remember(result.artwork.objectId,url);}else excluded.push(result.excluded);
     }
     return {total,page,items,excluded,failures,inspected:seen.size,nextPage:(page+1)*PAGE_SIZE<Math.min(total,1000)?page+1:null};
   }
@@ -101,6 +104,16 @@ export class ChicagoClient implements ArtworkProvider{
     return {pages,result:pages[pages.length-1]};
   }
   async testConnection(){const result=await this.json(this.searchUrl('landscape',0,false,1),true);if(!Array.isArray(result.data)||!Number.isSafeInteger(record(result.pagination).total))throw new MetError('Invalid Chicago search response');}
-  async preview(id:number){const artwork=await this.object(id);return this.get(artwork.preview,'preview');}
+  private cachedArtwork(id:number){
+    return this.searchPages.lookup(id,value=>{
+      const data=record(value).data;
+      if(!Array.isArray(data))return null;
+      const row=data.find(v=>record(v).id===id);
+      if(!row)return null;
+      const result=normalize(row);
+      return 'artwork'in result?result.artwork:null;
+    });
+  }
+  async preview(id:number){const artwork=this.cachedArtwork(id)??await this.object(id);return this.get(artwork.preview,'preview');}
   async download(id:number){const artwork=await this.object(id,true);return {artwork,bytes:await this.get(artwork.image,'download',true)};}
 }
