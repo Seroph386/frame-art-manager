@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
 import type { Artwork } from './met.ts';
+import { prepareImage, PreparationError, type Derivative } from './preparation.ts';
 
 export const MAX_BYTES = 20 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -71,9 +72,12 @@ type ImportMetadata = { title: string; artist: string; source: 'personal' | 'gen
 export class Library {
   private readonly db: DatabaseSync;
   private readonly originals: string;
+  private readonly prepared: string;
+  private preparing = false;
   constructor(root: string) {
     const folder = directory(root);
     this.originals = directory(join(folder, 'originals'));
+    this.prepared = directory(join(folder, 'prepared'));
     const path = checked(join(folder, 'catalog.sqlite3'), true);
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
       try {
@@ -86,7 +90,9 @@ export class Library {
         CREATE TABLE IF NOT EXISTS artwork (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL,
         source TEXT NOT NULL, license TEXT NOT NULL, format TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS met_imports (object_id INTEGER PRIMARY KEY,
-        artwork_id TEXT NOT NULL REFERENCES artwork(id), source_url TEXT NOT NULL, object_date TEXT NOT NULL);`);
+        artwork_id TEXT NOT NULL REFERENCES artwork(id), source_url TEXT NOT NULL, object_date TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS derivatives (id TEXT PRIMARY KEY, artwork_id TEXT NOT NULL REFERENCES artwork(id),
+        sha256 TEXT NOT NULL, details TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0,1)));`);
     } catch (error) { this.db.close(); throw error; }
   }
   list(): CatalogArtwork[] {
@@ -146,6 +152,75 @@ export class Library {
       if (created) unlinkSync(destination);
       throw error;
     }
+  }
+  private derivativeRow(row: Record<string, unknown>): Derivative {
+    const details = JSON.parse(String(row.details)) as Omit<Derivative, 'approved'>;
+    if (!/^[0-9a-f]{64}$/.test(String(row.id)) || !/^[0-9a-f]{64}$/.test(String(row.sha256)) ||
+      details.id !== row.id || details.artworkId !== row.artwork_id || details.sha256 !== row.sha256) throw new LibraryError('Invalid derivative record');
+    return { ...details, approved: row.approved === 1 };
+  }
+  derivatives(artworkId: string): Derivative[] {
+    if (!this.get(artworkId)) throw new LibraryError('Artwork not found');
+    return this.db.prepare('SELECT * FROM derivatives WHERE artwork_id = ? ORDER BY rowid DESC').all(artworkId).map(row => this.derivativeRow(row));
+  }
+  derivative(id: string): Derivative | null {
+    if (!/^[0-9a-f]{64}$/.test(id)) throw new LibraryError('Invalid derivative ID');
+    const row = this.db.prepare('SELECT * FROM derivatives WHERE id = ?').get(id);
+    return row ? this.derivativeRow(row) : null;
+  }
+  preparedImage(id: string) {
+    const item = this.derivative(id);
+    if (!item) return null;
+    return { item, bytes: readOriginal(join(this.prepared, id + '.jpg'), item.sha256) };
+  }
+  async prepare(artworkId: string, input: unknown): Promise<Derivative> {
+    if (this.preparing) throw new PreparationError('Another image is being prepared; try again shortly');
+    this.preparing = true;
+    try {
+      const original = this.original(artworkId);
+      if (!original) throw new LibraryError('Artwork not found');
+      const result = await prepareImage(original.bytes, input);
+      const sha256 = createHash('sha256').update(result.bytes).digest('hex');
+      const id = createHash('sha256').update(JSON.stringify([artworkId, 1, result.recipe, sha256])).digest('hex');
+      const existing = this.derivative(id);
+      if (existing) {
+        this.preparedImage(id);
+        return existing;
+      }
+      const details: Omit<Derivative, 'approved'> = { id, artworkId, sha256, recipe: result.recipe,
+        quality: result.quality, bytes: result.bytes.length, width: result.recipe.width, height: result.recipe.height,
+        imageWidth: result.geometry.imageWidth, imageHeight: result.geometry.imageHeight,
+        sourceWidth: result.sourceWidth, sourceHeight: result.sourceHeight, createdAt: new Date().toISOString(), profileVersion: 1 };
+      const destination = checked(join(this.prepared, id + '.jpg'), true);
+      this.db.exec('BEGIN IMMEDIATE');
+      let created = false;
+      try {
+        try { readOriginal(destination, sha256); }
+        catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          const temp = checked(join(this.prepared, randomUUID() + '.tmp'), true);
+          try {
+            writeFileSync(temp, result.bytes, { flag: 'wx', mode: 0o600 });
+            linkSync(temp, destination);
+            created = true;
+          } finally { try { unlinkSync(temp); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; } }
+        }
+        this.db.prepare('INSERT INTO derivatives (id, artwork_id, sha256, details, approved) VALUES (?, ?, ?, ?, 0)').run(id, artworkId, sha256, JSON.stringify(details));
+        this.db.exec('COMMIT');
+        return { ...details, approved: false };
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        if (created) unlinkSync(destination);
+        throw err;
+      }
+    } finally { this.preparing = false; }
+  }
+  approve(id: string, approved: boolean): Derivative {
+    if (typeof approved !== 'boolean') throw new PreparationError('Approval must be explicit');
+    const image = this.preparedImage(id);
+    if (!image) throw new LibraryError('Derivative not found');
+    this.db.prepare('UPDATE derivatives SET approved = ? WHERE id = ?').run(approved ? 1 : 0, id);
+    return { ...image.item, approved };
   }
   close() { this.db.close(); }
 }
