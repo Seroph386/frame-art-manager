@@ -8,6 +8,14 @@ export const MET_POLICY = {
   reviewed: '2026-11-29', publishedLimit: '80 requests/second (metadata API guidance)',
   ceilings: { perMinute:120, perDay:1000, imagesPerMinute:30 }, minIntervalMs:500, imageIntervalMs:2000,
 } as const;
+export const CHICAGO_POLICY = {
+  id:'chicago',name:'Art Institute of Chicago',authentication:'none',rights:'CC0 public-domain images only',
+  documentation:'https://api.artic.edu/docs/',terms:'https://www.artic.edu/terms',
+  reviewed:'2026-11-30',publishedLimit:'60 requests/minute (anonymous metadata API)',
+  ceilings:{perMinute:30,perDay:600,imagesPerMinute:20},minIntervalMs:2000,imageIntervalMs:3000,
+  metadataHost:'api.artic.edu',metadataPrefix:'/api/v1/artworks',imageHost:'www.artic.edu',imagePrefix:'/iiif/2/',
+  contactRequired:true,
+} as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
 export type RequestKind = 'metadata'|'preview'|'download';
 export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number };
@@ -15,10 +23,11 @@ export type ProviderTransport = (spec:RequestSpec, send:()=>Promise<Buffer>)=>Pr
 export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_settings (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, per_minute INTEGER NOT NULL, per_day INTEGER NOT NULL, images_per_minute INTEGER NOT NULL, cooldown_until INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0);
  INSERT OR IGNORE INTO provider_settings(id,enabled,per_minute,per_day,images_per_minute) VALUES('met',1,120,1000,30);
+ CREATE TABLE IF NOT EXISTS provider_contacts (provider_id TEXT PRIMARY KEY, email TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
-export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string};
+export type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number;metadataHost?:string;metadataPrefix?:string;imageHost?:string;imagePrefix?:string;contactRequired?:boolean};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
 const DAY=86_400_000, MINUTE=60_000, MAX_QUEUE=32;
@@ -42,11 +51,30 @@ export class ProviderGateway {
     const r=this.row();
     return {enabled:r.enabled===1,perMinute:Number(r.per_minute),perDay:Number(r.per_day),imagesPerMinute:Number(r.images_per_minute)};
   }
+  contact():string|null {
+    const row=this.db.prepare('SELECT email FROM provider_contacts WHERE provider_id=?').get(this.policy.id);
+    return row?String(row.email):null;
+  }
+  configureContact(input:unknown){
+    if(!this.policy.contactRequired)throw new ProviderError('This provider does not use a contact address');
+    const value=(input as {email?:unknown}|null)?.email;
+    if(typeof value!=='string')throw new ProviderError('Enter a valid contact email');
+    const email=value.trim();
+    if(!email){
+      if(this.settings().enabled)throw new ProviderError('Disable this provider before removing its contact address');
+      this.db.prepare('DELETE FROM provider_contacts WHERE provider_id=?').run(this.policy.id);
+    }else{
+      if(email.length>254||! /^[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email))throw new ProviderError('Enter a valid contact email');
+      this.db.prepare('INSERT INTO provider_contacts(provider_id,email) VALUES(?,?) ON CONFLICT(provider_id) DO UPDATE SET email=excluded.email').run(this.policy.id,email);
+    }
+    return this.status();
+  }
   update(input:unknown){
     if(!input||typeof input!=='object'||Array.isArray(input))throw new ProviderError('Invalid provider settings');
     const s=input as Record<string,unknown>;
     const within=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isInteger(v)&&v>=1&&v<=max;
     if(typeof s.enabled!=='boolean'||!within(s.perMinute,this.policy.ceilings.perMinute)||!within(s.perDay,this.policy.ceilings.perDay)||!within(s.imagesPerMinute,this.policy.ceilings.imagesPerMinute))throw new ProviderError('Limits must be positive integers within application ceilings');
+    if(s.enabled&&this.policy.contactRequired&&!this.contact())throw new ProviderError('Configure a contact email before enabling this provider');
     const prior=this.settings();
     this.db.prepare('UPDATE provider_settings SET enabled=?,per_minute=?,per_day=?,images_per_minute=? WHERE id=?').run(s.enabled?1:0,s.perMinute,s.perDay,s.imagesPerMinute,this.policy.id);
     if(prior.enabled!==s.enabled){this.generation++;this.cache.clear();this.cacheEpoch++;this.pending.clear();}
@@ -78,9 +106,9 @@ export class ProviderGateway {
   status(){
     const now=this.clock.now(),r=this.row();
     const cache=this.cache.stats(now);
-    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
+    return {policy:this.policy,settings:this.settings(),usage:this.usage(now),cacheHits:this.cacheHits,cacheEntries:cache.entries,cache,configured:!this.policy.contactRequired||!!this.contact(),queued:this.queued,cooldownUntil:Number(r.cooldown_until),blocked:r.blocked===1,lastSuccess:Number(r.last_success)};
   }
-  assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');}
+  assertEnabled(){if(!this.settings().enabled)throw new ProviderError('Provider is disabled in Settings');if(this.policy.contactRequired&&!this.contact())throw new ProviderError('Provider contact email is not configured');}
   private check(){
     this.assertEnabled();
     const r=this.row(),now=this.clock.now();
