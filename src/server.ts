@@ -22,13 +22,22 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
+  let authWindow=Date.now(),authFailures=0;
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
     const origin = req.headers.origin;
     if (!adminRequestAllowed(access,host,origin,req.method,req.headers['sec-fetch-site'] as string|undefined)) return reply.code(403).send({error:'Untrusted administration host or origin'});
     // Minimal health response contains no library data and needs no credentials.
     if(req.method==='GET'&&req.url==='/healthz')return reply.header('Cache-Control','no-store').send({status:'ok'});
-    if(!adminAuthenticated(access,req.headers.authorization))return reply.header('WWW-Authenticate','Basic realm="Frame Art Manager", charset="UTF-8"').header('Cache-Control','no-store').code(401).send({error:'Administration credentials required'});
+    if(access.credential){
+      const now=Date.now();
+      if(now-authWindow>=60000){authWindow=now;authFailures=0;}
+      if(authFailures>=30)return reply.header('Retry-After',String(Math.max(1,Math.ceil((authWindow+60000-now)/1000)))).header('Cache-Control','no-store').code(429).send({error:'Administration authentication temporarily limited'});
+      if(!adminAuthenticated(access,req.headers.authorization)){
+        authFailures++;
+        return reply.header('WWW-Authenticate','Basic realm="Frame Art Manager", charset="UTF-8"').header('Cache-Control','no-store').code(401).send({error:'Administration credentials required'});
+      }
+    }
     reply.header('Cache-Control','no-store');
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
       .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
