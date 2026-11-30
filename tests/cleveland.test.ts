@@ -60,7 +60,7 @@ test('Cleveland previews are cached, imports recheck rights and obey bounded tra
   await client.preview(1);await client.preview(1);
   assert.equal(objects,1);assert.deepEqual(urls,[web]);
   await client.download(1);assert.equal(objects,2);assert.deepEqual(urls,[web,print]);
-  assert.ok(times.every((v,i)=>i===0||v-times[i-1]>=2000));
+  assert.ok(times.every((v,i)=>i===0||v-times[i-1]>=CLEVELAND_POLICY.minIntervalMs));
   allowed=false;await assert.rejects(client.download(1),/No verified/);assert.equal(objects,3);assert.equal(urls.length,2);
   await assert.rejects(gateway.request({url:'https://openaccess-cdn.clevelandart.org.evil.example/a.jpg',kind:'preview'},async()=>Buffer.from('x')),/Untrusted/);
 });
