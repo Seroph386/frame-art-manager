@@ -5,16 +5,27 @@ export class LatestPreview<Input, Output> {
   private stopTimer: (() => void) | null = null;
   private running = false;
   private disposed = false;
+  private readonly render: (input: Input) => Promise<Output>;
+  private readonly success: (output: Output, input: Input) => void;
+  private readonly failure: (error: unknown) => void;
+  private readonly delay: number;
+  private readonly scheduleTimer: (callback: () => void, ms: number) => () => void;
   constructor(
-    private readonly render: (input: Input) => Promise<Output>,
-    private readonly success: (output: Output, input: Input) => void,
-    private readonly failure: (error: unknown) => void,
-    private readonly delay = 250,
-    private readonly scheduleTimer: (callback: () => void, ms: number) => () => void = (callback, ms) => {
+    render: (input: Input) => Promise<Output>,
+    success: (output: Output, input: Input) => void,
+    failure: (error: unknown) => void,
+    delay = 250,
+    scheduleTimer: (callback: () => void, ms: number) => () => void = (callback, ms) => {
       const timer = setTimeout(callback, ms);
       return () => clearTimeout(timer);
     },
-  ) {}
+  ) {
+    this.render = render;
+    this.success = success;
+    this.failure = failure;
+    this.delay = delay;
+    this.scheduleTimer = scheduleTimer;
+  }
 
   schedule(input: Input): void {
     if (this.disposed) return;
