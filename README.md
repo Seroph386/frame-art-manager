@@ -7,14 +7,14 @@ Local-first decorative artwork management for Samsung Frame TVs.
 The new TypeScript museum adapter is runnable on Node 22.16+ (Node 24 LTS recommended). The existing Python gallery is retained until migration parity is established. The TypeScript web preview uses Fastify, React/Vite, Sharp and SQLite. The web preview stores its own dedicated library under data-ts/ by default; it does not migrate or open the Python library automatically.
 
 ```sh
-npm install
+npm ci
 npm run typecheck
 npm run build
 npm test
 npm start
 ```
 
-Open http://127.0.0.1:8080. Discover artwork, inspect previews, save verified Met originals, browse your gallery and import personal/generated PNG/JPEG files. This is a loopback-only development preview; no HA or TV operations. Use a dedicated writable library directory (absolute path, no symbolic links or protected paths); never point it at a shared media root or existing reminder art. Stop the legacy application before making a clean copy for any migration checks. The npm lockfile must be reviewed and committed before promoting the preview.
+Open http://127.0.0.1:8080. Discover artwork, inspect previews, save verified Met originals, browse your gallery and import personal/generated PNG/JPEG files. This is a loopback-only development preview; no HA or TV operations. Use a dedicated writable library directory (absolute path, no symbolic links or protected paths); never point it at a shared media root or existing reminder art. Stop the legacy application before making a clean copy for any migration checks. The npm lockfile is committed; use npm ci for reproducible dependency installation.
 
 Museum CLI diagnostics remain available separately:
 
@@ -24,7 +24,7 @@ npm run met:smoke -- Monet --pages 5
 npm run met:smoke -- "Claude Monet" --page 2 --pages 1
 ```
 
-[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. CI also installs dependencies, checks TypeScript and builds the web interface. Studio, collections, export and television integration remain unimplemented.
+[GitHub Actions](https://github.com/Seroph386/frame-art-manager/actions) runs the offline unit tests on Node 22 and 24 on pushes and pull requests. The optional smoke command makes real public museum requests, writes no files and is not part of normal CI. The smoke command reports raw matches, inspected records, eligible artwork, individual exclusion reasons and request failures. It skips up to three empty raw pages by default (configurable from one to five), stops at the first page with eligible images or request failures, and prints the next raw page if available. `--page` is one-based. An empty result does not imply that all search matches lack images. Rights must explicitly be public domain and the primary image must be on the allowed HTTPS museum host. CI also installs locked dependencies, checks TypeScript and builds the web interface. Studio, collections, export and television integration remain unimplemented.
 
 ### Catalog compatibility
 
