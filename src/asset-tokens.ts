@@ -17,7 +17,7 @@ export class AssetTokens{
   private readonly db:DatabaseSync;
   constructor(db:DatabaseSync){this.db=db;db.exec(TOKEN_SCHEMA);}
   list():AssetTokenSummary[]{
-    return this.db.prepare('SELECT id,name,created_at AS createdAt,revoked_at AS revokedAt FROM asset_tokens ORDER BY created_at DESC,id LIMIT 100').all() as AssetTokenSummary[];
+    return this.db.prepare('SELECT id,name,created_at AS createdAt,revoked_at AS revokedAt FROM asset_tokens ORDER BY revoked_at IS NOT NULL,created_at DESC,id LIMIT 100').all() as AssetTokenSummary[];
   }
   create(input:unknown){
     const name=(input as {name?:unknown}|null)?.name;
