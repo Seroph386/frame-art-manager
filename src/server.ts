@@ -13,7 +13,7 @@ import { createAssetServer } from './asset-server.ts';
 import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
 import { SmithsonianClient } from './smithsonian.ts';
-import { smithsonianCredential } from './provider-credentials.ts';
+import { ProviderCredentials, smithsonianCredential } from './provider-credentials.ts';
 import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { ProviderRegistry, validProviderId, type SearchTarget, type ProviderSearchResult } from './providers.ts';
@@ -26,7 +26,8 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
   if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
   if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
-  if(!registry){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,smithsonianKey);providers.register({gateway,client:new SmithsonianClient(smithsonianKey,gateway.request)});}
+  const credentials=registry?null:new ProviderCredentials(library.root,smithsonianKey);
+  if(credentials){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,credentials.get,credentials.source);providers.register({gateway,client:new SmithsonianClient(credentials.get,gateway.request)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
@@ -111,6 +112,18 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   app.delete<{Params:{id:string}}>('/api/asset-tokens/:id',async(req,reply)=>reply.header('Cache-Control','no-store').send(library.assetTokens.revoke(req.params.id)));
   app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:providers.list()}));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider', {bodyLimit:4096}, async req=>provider(req.params.provider).gateway.update(req.body));
+  app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/credential', {bodyLimit:1024}, async (req,reply)=>{
+    if(req.params.provider!=='smithsonian'||!credentials)return reply.code(404).send({error:'No managed credential for this provider'});
+    const host=req.headers.host??'',origin=req.headers.origin;
+    const local=/^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(host);
+    if(!local&&(!access.credential||origin!=='https://'+host||!access.origins.includes(origin)))return reply.code(403).send({error:'Configure keys from localhost or an authenticated HTTPS administration origin'});
+    const gateway=provider(req.params.provider).gateway,status=gateway.status();
+    if(status.queued||status.settings.enabled&&status.configured)return reply.code(409).send({error:'Disable the provider and finish pending requests before changing its API key'});
+    const key=(req.body as {key?:unknown}|null)?.key;
+    if(key===''&&status.settings.enabled)return reply.code(409).send({error:'Disable the provider before removing its API key'});
+    if(key==='')credentials.remove();else credentials.save(req.body);
+    return gateway.credentialChanged();
+  });
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/contact', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureContact(req.body));
   app.put<{Params:{provider:string};Body:unknown}>('/api/providers/:provider/cache', {bodyLimit:1024}, async req=>provider(req.params.provider).gateway.configureCache(req.body));
   app.delete<{Params:{provider:string}}>('/api/providers/:provider/cache', async req=>provider(req.params.provider).gateway.clearCache());
