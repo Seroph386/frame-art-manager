@@ -17,7 +17,7 @@ export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_requests (provider_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS provider_requests_at ON provider_requests(provider_id,at);
 `;
-type Policy=typeof MET_POLICY;
+type Policy={id:string;name:string;authentication:string;rights:string;documentation:string;terms:string;reviewed:string;publishedLimit:string;ceilings:{perMinute:number;perDay:number;imagesPerMinute:number};minIntervalMs:number;imageIntervalMs:number};
 type CacheEntry={bytes:Buffer;expires:number};
 type Clock={now:()=>number;sleep:(ms:number)=>Promise<void>};
 const systemClock:Clock={now:Date.now,sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
@@ -80,6 +80,8 @@ export class ProviderGateway {
     if(Number(r.cooldown_until)>now)throw new ProviderError('Provider is cooling down after HTTP 429');
   }
   private validate(spec:RequestSpec){
+    // The initial supported policy is Met; additional providers must supply an explicit trusted endpoint policy.
+    if(this.policy.id!=='met')throw new ProviderError('Unsupported provider');
     const u=new URL(spec.url);
     if(u.protocol!=='https:'||u.username||u.password||u.hash||
       (spec.kind==='metadata'?(u.host!=='collectionapi.metmuseum.org'||!u.pathname.startsWith('/public/collection/')):u.host!=='images.metmuseum.org'))throw new ProviderError('Untrusted provider URL');
@@ -94,6 +96,7 @@ export class ProviderGateway {
       if(spec.kind!=='metadata'&&u.imagesMinute>=s.imagesPerMinute)throw new ProviderError('Image request budget exhausted; try again later');
       const wait=Math.max(0,(u.lastRequest===null?0:u.lastRequest+this.policy.minIntervalMs-now),spec.kind==='metadata'||u.lastImage===null?0:u.lastImage+this.policy.imageIntervalMs-now);
       if(wait>0){await this.clock.sleep(wait);continue;}
+      if(spec.fresh){const key=spec.kind+':'+spec.url;const hit=this.cache.get(key);if(hit){this.cache.delete(key);this.cacheBytes-=hit.bytes.length;}}
       // Reserve before network I/O. Count failed requests too.
       const row=this.db.prepare('INSERT INTO provider_requests(provider_id,at,kind) VALUES(?,?,?)').run(this.policy.id,now,spec.kind);
       try{
@@ -103,7 +106,7 @@ export class ProviderGateway {
         if(generation!==this.generation)throw new ProviderError('Provider configuration changed; retry');
         return bytes;
       }catch(error){
-        const e=error as {status?:number;retryAfter?:string};
+        const e=(error&&typeof error==='object'?error:{}) as {status?:number;retryAfter?:string};
         if(e.status===403)this.db.prepare('UPDATE provider_settings SET blocked=1 WHERE id=?').run(this.policy.id);
         if(e.status===429){
           const v=e.retryAfter??'';
