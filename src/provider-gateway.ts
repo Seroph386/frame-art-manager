@@ -16,6 +16,13 @@ export const CHICAGO_POLICY = {
   metadataHost:'api.artic.edu',metadataPrefix:'/api/v1/artworks',imageHost:'www.artic.edu',imagePrefix:'/iiif/2/',
   contactRequired:true,
 } as const;
+export const CLEVELAND_POLICY = {
+  id:'cleveland',name:'Cleveland Museum of Art',authentication:'none',rights:'CC0 public-domain images only',
+  documentation:'https://openaccess-api.clevelandart.org/',terms:'https://www.clevelandart.org/terms-and-conditions',
+  reviewed:'2026-11-30',publishedLimit:'No numeric limit published in reviewed API documentation',
+  ceilings:{perMinute:30,perDay:600,imagesPerMinute:20},minIntervalMs:2000,imageIntervalMs:3000,
+  metadataHost:'openaccess-api.clevelandart.org',metadataPrefix:'/api/artworks',imageHost:'openaccess-cdn.clevelandart.org',imagePrefix:'/',
+} as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
 export type RequestKind = 'metadata'|'preview'|'download';
 export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number };
