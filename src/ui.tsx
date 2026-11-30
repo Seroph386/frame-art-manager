@@ -84,10 +84,10 @@ function App() {
     });
   }
   const isSaved=(item:Artwork)=>catalog.providerImports.some(p=>p.provider_id===item.providerId&&p.object_id===String(item.objectId));
-  const previewUrl=(item:Artwork)=>'/api/discover/'+item.objectId+'/preview?provider='+encodeURIComponent(item.providerId);
+  const previewUrl=(item:Artwork)=>'/api/discover/'+encodeURIComponent(String(item.objectId))+'/preview?provider='+encodeURIComponent(item.providerId);
   function save(item:Artwork){
     void execute(async()=>{
-      await api('/api/discover/'+item.objectId+'/save?provider='+encodeURIComponent(item.providerId),{method:'POST'});
+      await api('/api/discover/'+encodeURIComponent(String(item.objectId))+'/save?provider='+encodeURIComponent(item.providerId),{method:'POST'});
       await refresh();setNotice('Saved original to your gallery.');
     });
   }
