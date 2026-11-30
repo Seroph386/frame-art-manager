@@ -1,0 +1,9 @@
+# Optional dedicated host storage instead of the default Docker named volume.
+services:
+  frame-art-manager:
+    volumes:
+      - type: bind
+        source: ${FRAME_ART_LIBRARY_HOST_PATH:?Set an existing dedicated library directory}
+        target: /data
+        bind:
+          create_host_path: false
