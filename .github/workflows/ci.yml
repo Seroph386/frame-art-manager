@@ -27,14 +27,8 @@ jobs:
         run: |
           node --version
           npm --version
-      - name: Regenerate lockfile for Sharp security update
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
-      - name: Capture lockfile for review
-        if: matrix.node == '24'
-        run: |
-          node -e 'const lock=JSON.stringify(JSON.parse(require("node:fs").readFileSync("package-lock.json","utf8"))); for(let i=0;i<lock.length;i+=3000) console.log("LOCKFILE_CHUNK:"+JSON.stringify(lock.slice(i,i+3000)))'
       - name: Strict TypeScript check
         run: npm run typecheck
       - name: Build browser application
@@ -51,8 +45,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Regenerate lockfile for Sharp security update
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
       - name: Audit all locked dependencies
         run: npm audit --audit-level=high
       - name: Audit production dependencies
