@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
 import type { Artwork } from './met.ts';
+import { ProviderGateway, PROVIDER_SCHEMA } from './provider-gateway.ts';
 import { Collections, COLLECTION_SCHEMA } from './collections.ts';
 import { prepareImage, parseRecipe, PreparationError, type Derivative, type Preview } from './preparation.ts';
 
@@ -76,6 +77,7 @@ export class Library {
   private readonly prepared: string;
   private preparing = false;
   readonly collections: Collections;
+  readonly provider: ProviderGateway;
   constructor(root: string) {
     const folder = directory(root);
     this.originals = directory(join(folder, 'originals'));
@@ -97,6 +99,8 @@ export class Library {
         sha256 TEXT NOT NULL, details TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0,1)));`);
       this.db.exec(COLLECTION_SCHEMA);
       this.collections = new Collections(this.db);
+      this.db.exec(PROVIDER_SCHEMA);
+      this.provider = new ProviderGateway(this.db);
     } catch (error) { this.db.close(); throw error; }
   }
   list(): CatalogArtwork[] {
@@ -108,6 +112,11 @@ export class Library {
   }
   metIds(): number[] {
     return this.db.prepare('SELECT object_id FROM met_imports ORDER BY object_id').all().map(row => Number(row.object_id));
+  }
+  savedMet(id: number): CatalogArtwork | null {
+    const row = this.db.prepare('SELECT artwork_id FROM met_imports WHERE object_id=?').get(id);
+    if (!row) return null;
+    return this.original(String(row.artwork_id))?.artwork ?? null;
   }
   original(id: string) {
     const a = this.get(id);
