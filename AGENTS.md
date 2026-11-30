@@ -4,12 +4,12 @@ Applies to the entire Frame Art Manager repository. Human instructions take prec
 
 ## Mission and boundaries
 
-- Build a standalone, open-source, local-first decorative artwork manager. Home Assistant is an optional integration, not a required runtime.
+- Build a standalone, open-source, local-first, device-independent artwork curation and asset distribution platform. Home Assistant is an optional consumer, not a required runtime. Samsung Frame is the initial compatibility target, not the product boundary.
 - Develop in this repository under ChatGPT-assisted ownership. OpenCode is reserved for explicitly authorized infrastructure interaction and integration testing, not application development.
 - Existing household reminder artwork and automation are entirely excluded. Never traverse, import, validate, publish to, archive or modify any protected `bins/` path. Do not use copies of the existing reminder artwork.
 - Preserve source originals and provenance. Do not assume museum images are public domain without checking source metadata.
 - No real HA or TV calls, deployment, power changes, deletion, or automation changes without explicit authorization. Uploads may wake TVs. Avoid interrupting viewing.
-- Support multiple independently configured TVs; no hardcoded household identifiers, hosts, credentials or paths.
+- Keep display control, scheduling, device-specific APIs and device content IDs outside the core application. Support generic output profiles and approved asset retrieval; HA and other consumers own device-specific delivery. No hardcoded household identifiers, hosts, credentials or paths.
 - This is a public repo. Do not commit actual artwork, runtime databases, secrets, private inventory, device identifiers or household-specific configuration.
 
 ## Technology and CI
