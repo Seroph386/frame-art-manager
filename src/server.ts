@@ -2,13 +2,14 @@ import Fastify from 'fastify';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Library, LibraryError, MAX_BYTES } from './library.ts';
+import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
+import { ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { CollectionError } from './collections.ts';
 import { PreparationError, PRESETS, DEFAULT_RECIPE, TARGET_BYTES } from './preparation.ts';
 
 const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
-export function createServer(library: Library, museum = new MetClient(), dist = defaultDist) {
+export function createServer(library: Library, museum = new MetClient(fetch, library.provider.request), dist = defaultDist) {
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
@@ -16,17 +17,22 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
     const origin = req.headers.origin;
     if (origin && origin !== 'http://' + host) return reply.code(403).send({ error: 'Cross-origin request rejected' });
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
-      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: https://images.metmuseum.org; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   });
   app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof LibraryError || error instanceof PreparationError || error instanceof CollectionError) return reply.code(400).send({ error: error.message });
+    if (error instanceof ProviderError) return reply.code(429).send({ error: error.message });
     if (error instanceof MetError) return reply.code(502).send({ error: error.message });
     const candidate = typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
     const status = typeof candidate === 'number' && candidate >= 400 && candidate < 500 ? candidate : 500;
     if (status === 500) console.error(error);
     return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error instanceof Error ? error.message : 'Invalid request' });
   });
+  app.get('/api/providers', async (_req,reply) => reply.header('Cache-Control','no-store').send({items:[library.provider.status()]}));
+  app.put<{Body:unknown}>('/api/providers/met', {bodyLimit:4096}, async req=>library.provider.update(req.body));
+  app.post('/api/providers/met/resume', async ()=>library.provider.resume());
+  app.post('/api/providers/met/test', async ()=>{ library.provider.assertEnabled(); await museum.searchAvailable('landscape',0,true,1); return library.provider.status(); });
   app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
   app.get<{ Params: { id: string } }>('/api/artwork/:id/original', async (req, reply) => {
     const item = library.original(req.params.id);
@@ -38,17 +44,29 @@ export function createServer(library: Library, museum = new MetClient(), dist = 
     if (typeof q !== 'string' || !q.trim() || q.length > 200 || !/^\d{1,3}$/.test(page) || Number(page) > 832 || !['all', 'paintings'].includes(scope)) {
       return reply.code(400).send({ error: 'Invalid search parameters' });
     }
+    library.provider.assertEnabled();
     try { return await museum.searchAvailable(q, Number(page), scope === 'paintings', 3); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum request failed' }); }
   });
   app.post<{ Params: { id: string } }>('/api/discover/:id/save', async (req, reply) => {
     const id = Number(req.params.id);
     if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(id) || id < 1) return reply.code(400).send({ error: 'Invalid object ID' });
+    const saved = library.savedMet(id);
+    if (saved) return saved;
+    library.provider.assertEnabled();
     let result;
     try { result = await museum.download(id); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum download failed' }); }
     const { artwork, bytes } = result;
     return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: 'met' }, artwork);
+  });
+  app.get<{ Params:{id:string} }>('/api/discover/:id/preview', async (req,reply)=>{
+    const id=Number(req.params.id);
+    if(!/^\d+$/.test(req.params.id)||!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'Invalid object ID'});
+    library.provider.assertEnabled();
+    const bytes=await museum.preview(id);
+    const info=await validateImage(bytes);
+    return reply.header('Cache-Control','no-store').type(info.format==='PNG'?'image/png':'image/jpeg').send(bytes);
   });
   app.post<{ Querystring: { title?: string; artist?: string; source?: string; license?: string; decorative?: string }; Body: Buffer }>('/api/import', async (req, reply) => {
     const { title, artist = '', source = 'personal', license = '', decorative } = req.query;
