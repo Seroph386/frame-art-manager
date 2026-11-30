@@ -109,3 +109,23 @@ test('administration backup API supports browser upload/download and is isolated
   assert.equal((await assets.inject({url:'/api/backups',headers:{authorization:'Bearer '+token.token}})).statusCode,404);
   assert.equal((await app.inject({method:'POST',url:'/api/backups',headers:{...headers,origin:'https://other.example'}})).statusCode,403);
 });
+
+test('collection restore can merge memberships while keeping current metadata',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'fam-collection-merge-'));
+  const lib=new Library(root);
+  t.after(()=>{lib.close();rmSync(root,{recursive:true,force:true});});
+  const add=async(background:string,title:string)=>lib.add(await sharp({create:{width:64,height:64,channels:3,background}}).png().toBuffer(),{title,artist:'',source:'personal',license:'unknown'});
+  const a=await add('red','Backup member'),b=await add('blue','Current member');
+  const group=lib.collections.create({name:'Winter',description:'Backup description'});
+  lib.collections.changeMembers(group.id,{add:[a.id],remove:[]});
+  const backup=createManagedBackup(lib.root),bundle=managedBundle(lib.root,backup.id);
+  lib.collections.update(group.id,{name:'Current winter',description:'Current description'});
+  lib.collections.changeMembers(group.id,{add:[b.id],remove:[a.id]});
+  const plan=previewMerge(lib.root,bundle);
+  assert.equal(plan.conflicts.length,1);assert.equal(plan.conflicts[0].kind,'Collection');
+  mergeBackup(lib.root,bundle,{planId:plan.planId,choices:{[plan.conflicts[0].id]:'merge'},restoreTokens:false});
+  const merged=lib.collections.get(group.id);
+  assert.equal(merged.name,'Current winter');assert.equal(merged.description,'Current description');
+  assert.deepEqual(merged.members.map(m=>m.artworkId).sort(),[a.id,b.id].sort());
+  assert.equal(lib.list().length,2);
+});
