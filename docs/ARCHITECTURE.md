@@ -2,7 +2,7 @@
 
 ## Scope
 
-An open-source, local-first application for discovering, importing, preparing, cataloging and publishing decorative artwork for Samsung Frame TVs. Home Assistant is an optional publishing and control destination, not the application runtime. Infrastructure testing is separate from application development.
+An open-source, local-first, device-independent application for discovering, importing, preparing, cataloging and distributing decorative artwork. Samsung Frame is the first compatibility target; other art televisions, digital frames, e-ink displays and independent applications may consume the same library. Home Assistant is an optional consumer and owns device control through existing integrations. Infrastructure testing is separate from application development.
 
 ## Components
 
@@ -10,8 +10,9 @@ An open-source, local-first application for discovering, importing, preparing, c
 - Fastify API, React/Vite frontend and Sharp/libvips image validation are implemented in the migration preview. The new writable library is separate from the legacy library by default. Full image preparation and export are future increments.
 - SQLite catalog and configurable filesystem storage for originals and derivatives. Preserve originals and record attribution, license, hashes and provenance.
 - Museum discovery (Met Open Access initially), generated artwork and explicit personal imports.
-- Review and approval before export or publishing. Support crop-to-fill and preserve-composition options. Prefer 3840x2160, minimum 1920x1080 for full-screen 16:9 derivatives.
-- Optional Home Assistant adapter with configurable targets, independent per-TV upload identifiers and explicit publishing actions.
+- Review and approval before export or publication. Support crop-to-fill and preserve-composition options through generic, versioned output profiles: dimensions, orientation, fit, format, color treatment, matte and byte budget. The first preset targets 3840x2160 full-screen 16:9; other dimensions and portrait or grayscale profiles may be added without device-specific code. Multiple derivatives can coexist for one original.
+- Stable versioned read-only asset and collection API, authenticated for remote consumers, plus optional approved-file exports. Consumers retrieve a derivative by stable ID or collection and profile; no raw path exposure.
+- Optional thin Home Assistant companion for asset retrieval and browsing. Home Assistant or the downstream consumer owns device-specific uploads, display control, scheduling and content IDs. No Samsung protocol implementation, vendor-specific adapter matrix or independent scheduling engine in the core.
 
 ## Safety boundaries
 
@@ -27,4 +28,4 @@ The TypeScript migration starts with the museum adapter. Keep the Python preview
 
 ## First milestone
 
-A locally runnable gallery with import, validation, preparation, review and export. Museum search and direct publishing are subsequent increments. The original Stage 1 validator is a baseline, not a production-ready security boundary.
+A locally runnable gallery with import, validation, preparation, review and export. Museum search is already implemented; approved asset distribution and optional HA retrieval compatibility follow preparation and collections. See [HA companion design](HA-COMPANION-PROPOSAL.md). The original Stage 1 validator is a baseline, not a production-ready security boundary.
