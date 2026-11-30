@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,realpathSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync,writeFileSync,symlinkSync,readFileSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import sharp from 'sharp';
 import {SmithsonianClient} from '../src/smithsonian.ts';
-import {smithsonianCredential} from '../src/provider-credentials.ts';
+import {ProviderCredentials,smithsonianCredential} from '../src/provider-credentials.ts';
 import {SMITHSONIAN_POLICY} from '../src/provider-gateway.ts';
 import {Library} from '../src/library.ts';
 import {createServer} from '../src/server.ts';
@@ -85,4 +86,70 @@ test('Smithsonian string ID saves through existing API and round trips through b
   mergeBackup(target.root,bundle,{planId:plan.planId,choices:Object.fromEntries(plan.conflicts.map(c=>[c.id,'backup'])),restoreTokens:false});
   assert.equal(target.savedProvider('smithsonian',id)?.id,saved.json().id);
   assert.equal(target.createProviderGateway(SMITHSONIAN_POLICY).status().configured,false);
+});
+
+
+test('UI key storage is write-only, survives restart, excludes secrets from backup and supports rotation',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'fam-ui-key-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const folder=join(root,'library'),headers={host:'localhost',origin:'http://localhost'};
+  const endpoint='/api/providers/smithsonian/credential';
+  const findStatus=(response:any)=>response.json().items.find((p:any)=>p.policy.id==='smithsonian');
+  let lib=new Library(folder),app=createServer(lib);
+  try{
+    const before=await app.inject({url:'/api/providers',headers});
+    assert.equal(findStatus(before).credentialSource,'none');
+    const bad=await app.inject({method:'PUT',url:endpoint,headers,payload:{key:'bad'}});
+    assert.equal(bad.statusCode,400);
+    const saved=await app.inject({method:'PUT',url:endpoint,headers,payload:{key}});
+    assert.equal(saved.statusCode,200,saved.body);
+    assert.equal(saved.json().configured,true);assert.equal(saved.json().credentialSource,'stored');assert.ok(!saved.body.includes(key));
+    assert.equal((await app.inject({url:endpoint,headers})).statusCode,404);
+    const ciphertext=readFileSync(join(folder,'credentials','smithsonian.enc'));
+    assert.ok(!ciphertext.includes(Buffer.from(key)));
+    assert.equal(statSync(join(folder,'credentials','master.key')).mode&0o777,0o600);
+    assert.equal(statSync(join(folder,'credentials','smithsonian.enc')).mode&0o777,0o600);
+    assert.equal(new ProviderCredentials(folder).get(),key);
+    const backup=createManagedBackup(folder),bundle=managedBundle(folder,backup.id);
+    const manifest=readFileSync(join(bundle,'manifest.json'),'utf8');
+    assert.ok(!manifest.includes('credentials')&&!manifest.includes(key));
+    assert.ok(!readFileSync(join(bundle,'catalog.sqlite3')).includes(Buffer.from(key)));
+    const status=saved.json();
+    assert.equal((await app.inject({method:'PUT',url:'/api/providers/smithsonian',headers,payload:{...status.settings,enabled:true}})).statusCode,200);
+    assert.equal((await app.inject({method:'PUT',url:endpoint,headers,payload:{key:''}})).statusCode,409);
+  }finally{await app.close();}
+  lib=new Library(folder);app=createServer(lib);
+  try{
+    const after=findStatus(await app.inject({url:'/api/providers',headers}));
+    assert.equal(after.configured,true);assert.equal(after.settings.enabled,true);
+    assert.equal((await app.inject({method:'PUT',url:'/api/providers/smithsonian',headers,payload:{...after.settings,enabled:false}})).statusCode,200);
+    const replacement='replacement-key-for-tests-only';
+    const rotated=await app.inject({method:'PUT',url:endpoint,headers,payload:{key:replacement}});
+    assert.equal(rotated.statusCode,200,rotated.body);assert.ok(!rotated.body.includes(replacement));
+    assert.equal(new ProviderCredentials(folder).get(),replacement);
+    const removed=await app.inject({method:'PUT',url:endpoint,headers,payload:{key:''}});
+    assert.equal(removed.statusCode,200,removed.body);assert.equal(removed.json().configured,false);
+    assert.equal(new ProviderCredentials(folder).get(),null);
+  }finally{await app.close();}
+});
+test('key configuration rejects unauthenticated remote settings and respects externally mounted credentials',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'fam-key-access-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const endpoint='/api/providers/smithsonian/credential';
+  const origin='https://art.example.org',headers={host:'art.example.org',origin};
+  let lib=new Library(join(root,'untrusted')),app=createServer(lib,undefined,undefined,undefined,{origins:[origin]});
+  try{assert.equal((await app.inject({method:'PUT',url:endpoint,headers,payload:{key}})).statusCode,403);}
+  finally{await app.close();}
+  const auth='Basic '+Buffer.from('admin:synthetic-admin-password').toString('base64');
+  lib=new Library(join(root,'trusted'));
+  app=createServer(lib,undefined,undefined,undefined,{origins:[origin],credential:{username:'admin',digest:createHash('sha256').update('admin:synthetic-admin-password').digest()}});
+  try{
+    assert.equal((await app.inject({method:'PUT',url:endpoint,headers,payload:{key}})).statusCode,401);
+    assert.equal((await app.inject({method:'PUT',url:endpoint,headers:{...headers,authorization:auth},payload:{key}})).statusCode,200);
+  }finally{await app.close();}
+  lib=new Library(join(root,'external'));app=createServer(lib,undefined,undefined,undefined,undefined,()=>key);
+  try{
+    const saved=await app.inject({method:'PUT',url:endpoint,headers:{host:'localhost'},payload:{key:'replacement-key-for-tests-only'}});
+    assert.equal(saved.statusCode,400);assert.match(saved.body,/external secret/);assert.ok(!saved.body.includes(key));
+  }finally{await app.close();}
 });
