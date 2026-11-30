@@ -5,3 +5,5 @@
 .studio-group{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:8px}.studio-group h4{margin:0;font-size:14px}.studio-group button{justify-self:start}.studio-group label{text-transform:none}.studio-controls fieldset>button{position:sticky;bottom:8px;z-index:1}
 
 .studio-approval{position:sticky;bottom:8px;z-index:1;background:var(--panel);border:1px solid var(--line);padding:10px;border-radius:8px;display:grid;gap:8px}.studio-approval button{width:100%}
+
+.studio-group summary{cursor:pointer;font-weight:600;font-size:13px;color:var(--text)}.studio-group[open]>summary{margin-bottom:10px}.studio-group[open]>label,.studio-group[open]>.studio-pair,.studio-group[open]>p{margin-top:8px}.studio-group[open]>button{margin-top:8px}@media(min-width:1000px){.studio-preview{position:sticky;top:16px}.studio-preview .studio-canvas img{max-height:55vh}}
