@@ -1,0 +1,79 @@
+import Fastify from 'fastify';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Library, LibraryError, MAX_BYTES } from './library.ts';
+import { MetClient, MetError } from './met.ts';
+
+const defaultDist = fileURLToPath(new URL('../dist/', import.meta.url));
+export function createServer(library: Library, museum = new MetClient(), dist = defaultDist) {
+  const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
+  app.addHook('onRequest', async (req, reply) => {
+    const host = req.headers.host ?? '';
+    if (!/^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host)) return reply.code(403).send({ error: 'Loopback hosts only' });
+    const origin = req.headers.origin;
+    if (origin && origin !== 'http://' + host) return reply.code(403).send({ error: 'Cross-origin request rejected' });
+    reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
+      .header('Content-Security-Policy', "default-src 'self'; img-src 'self' https://images.metmuseum.org; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  });
+  app.addContentTypeParser(['image/png', 'image/jpeg', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof LibraryError) return reply.code(400).send({ error: error.message });
+    if (error instanceof MetError) return reply.code(502).send({ error: error.message });
+    const status = error.statusCode && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500;
+    if (status === 500) console.error(error);
+    return reply.code(status).send({ error: status === 500 ? 'Unexpected server error' : error.message });
+  });
+  app.get('/api/artwork', async () => ({ items: library.list(), savedMetIds: library.metIds() }));
+  app.get<{ Params: { id: string } }>('/api/artwork/:id/original', async (req, reply) => {
+    const item = library.original(req.params.id);
+    if (!item) return reply.code(404).send({ error: 'Artwork not found' });
+    return reply.type(item.artwork.format === 'PNG' ? 'image/png' : 'image/jpeg').send(item.bytes);
+  });
+  app.get<{ Querystring: { q?: string; page?: string; scope?: string } }>('/api/discover', async (req, reply) => {
+    const { q, page = '0', scope = 'paintings' } = req.query;
+    if (typeof q !== 'string' || !q.trim() || q.length > 200 || !/^\d{1,3}$/.test(page) || Number(page) > 832 || !['all', 'paintings'].includes(scope)) {
+      return reply.code(400).send({ error: 'Invalid search parameters' });
+    }
+    try { return await museum.searchAvailable(q, Number(page), scope === 'paintings', 3); }
+    catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum request failed' }); }
+  });
+  app.post<{ Params: { id: string } }>('/api/discover/:id/save', async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(id) || id < 1) return reply.code(400).send({ error: 'Invalid object ID' });
+    let result;
+    try { result = await museum.download(id); }
+    catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum download failed' }); }
+    const { artwork, bytes } = result;
+    return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: 'met' }, artwork);
+  });
+  app.post<{ Querystring: { title?: string; artist?: string; source?: string; license?: string; decorative?: string }; Body: Buffer }>('/api/import', async (req, reply) => {
+    const { title, artist = '', source = 'personal', license = '', decorative } = req.query;
+    if (decorative !== 'yes' || !Buffer.isBuffer(req.body) || typeof title !== 'string' || typeof artist !== 'string' || typeof license !== 'string' || (source !== 'personal' && source !== 'generated')) {
+      return reply.code(400).send({ error: 'Select a decorative image and complete its metadata' });
+    }
+    return library.add(req.body, { title, artist, source, license });
+  });
+  app.get('/', async (_req, reply) => {
+    try { return reply.type('text/html; charset=utf-8').send(await readFile(join(dist, 'index.html'))); }
+    catch { return reply.code(503).send({ error: 'Run npm run build before starting the application' }); }
+  });
+  app.get<{ Params: { file: string } }>('/assets/:file', async (req, reply) => {
+    const file = req.params.file;
+    if (!/^[a-zA-Z0-9_-]+\.(js|css)$/.test(file)) return reply.code(404).send();
+    try { return reply.type(file.endsWith('.js') ? 'application/javascript' : 'text/css').send(await readFile(join(dist, 'assets', file))); }
+    catch { return reply.code(404).send(); }
+  });
+  app.addHook('onClose', async () => library.close());
+  return app;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const library = new Library(process.env.FRAME_ART_LIBRARY ?? fileURLToPath(new URL('../data-ts/', import.meta.url)));
+  const server = createServer(library);
+  try {
+    await server.listen({ host: '127.0.0.1', port: Number(process.env.PORT ?? '8080') });
+    console.log(server.listeningOrigin);
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void server.close(); });
+  } catch (error) { console.error(error); await server.close(); process.exitCode = 1; }
+}
