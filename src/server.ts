@@ -180,6 +180,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     try { return await p.client.searchAvailable(q, Number(page), scope === 'paintings', 3); }
     catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum request failed' }); }
   });
+  const pendingImports=new Map<string,Promise<Awaited<ReturnType<Library['add']>>>>();
   app.post<{ Params: { id: string };Querystring:{provider?:string} }>('/api/discover/:id/save', async (req, reply) => {
     const providerId=req.query.provider??'met';const p=provider(providerId);
     const id=providerId==='smithsonian'?req.params.id:Number(req.params.id);
@@ -187,17 +188,29 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
     const saved = library.savedProvider(providerId,id);
     if (saved) return saved;
     p.gateway.assertEnabled();
-    let result;
-    try { result = await p.client.download(id); }
-    catch (error) { return reply.code(502).send({ error: error instanceof MetError ? error.message : 'Museum download failed' }); }
-    const { artwork, bytes } = result;
-    if(artwork.objectId!==id)return reply.code(502).send({error:'Museum response ID mismatch'});
-    return library.add(bytes, { title: artwork.title, artist: artwork.artist, license: artwork.license, source: providerId }, artwork);
+    const key=providerId+':'+id;
+    let work=pendingImports.get(key);
+    if(!work){
+      if(pendingImports.size>=32)return reply.code(429).send({error:'Too many artwork imports in progress'});
+      work=(async()=>{
+        let result;
+        try {result=await p.client.download(id);}
+        catch(error){throw new MetError(error instanceof MetError?error.message:'Museum download failed');}
+        const {artwork,bytes}=result;
+        if(artwork.objectId!==id)throw new MetError('Museum response ID mismatch');
+        return library.add(bytes,{title:artwork.title,artist:artwork.artist,license:artwork.license,source:providerId},artwork);
+      })().finally(()=>pendingImports.delete(key));
+      pendingImports.set(key,work);
+    }
+    return work;
   });
   app.get<{ Params:{id:string};Querystring:{provider?:string} }>('/api/discover/:id/preview', async (req,reply)=>{
     const providerId=req.query.provider??'met';const p=provider(providerId);
     const id=providerId==='smithsonian'?req.params.id:Number(req.params.id);
     if((providerId!=='smithsonian'&&!/^\d+$/.test(req.params.id))||!validProviderId(providerId,id))return reply.code(400).send({error:'Invalid object ID'});
+    // A saved original is already local and checksum-verified; do not call the museum again.
+    const local=library.savedProviderOriginal(providerId,id);
+    if(local)return reply.header('Cache-Control','no-store').type(local.artwork.format==='PNG'?'image/png':'image/jpeg').send(local.bytes);
     p.gateway.assertEnabled();
     const bytes=await p.client.preview(id);
     const info=await validateImage(bytes);
