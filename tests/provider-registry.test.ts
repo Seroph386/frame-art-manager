@@ -42,7 +42,9 @@ test('registry isolates provider settings, requests, source IDs and saved artwor
   assert.equal((await app.inject({method:'PUT',url:'/api/providers/fixture',headers,payload:{...gateway.settings(),enabled:true}})).statusCode,200);
   assert.equal((await app.inject({url:'/api/discover?q=art&provider=fixture',headers})).json().result.items[0].title,'Other fixture');
   assert.deepEqual((await app.inject({url:'/api/discover/1/preview?provider=fixture',headers})).rawPayload,other);
-  const imported=await app.inject({method:'POST',url:'/api/discover/1/save?provider=fixture',headers});
+  const beforeImport=calls;
+  const [imported,duplicate]=await Promise.all([app.inject({method:'POST',url:'/api/discover/1/save?provider=fixture',headers}),app.inject({method:'POST',url:'/api/discover/1/save?provider=fixture',headers})]);
+  assert.equal(duplicate.statusCode,200);assert.equal(duplicate.json().id,imported.json().id);assert.equal(calls,beforeImport+1);
   assert.equal(imported.statusCode,200,imported.body);
   assert.notEqual(imported.json().id,saved.id);
   assert.equal(imported.json().source,'fixture');
@@ -52,6 +54,9 @@ test('registry isolates provider settings, requests, source IDs and saved artwor
   assert.equal(lib.savedProvider('fixture',1)?.id,imported.json().id);
   const before=calls;
   assert.equal((await app.inject({method:'POST',url:'/api/discover/1/save?provider=fixture',headers})).json().id,imported.json().id);
+  assert.equal(calls,before);
+  assert.equal((await app.inject({method:'PUT',url:'/api/providers/fixture',headers,payload:{...gateway.settings(),enabled:false}})).statusCode,200);
+  assert.deepEqual((await app.inject({url:'/api/discover/1/preview?provider=fixture',headers})).rawPayload,other);
   assert.equal(calls,before);
   await assert.rejects(gateway.request({url:'https://images.example.org/wrong/1.png',kind:'preview'},async()=>other),/Untrusted/);
   assert.equal(lib.provider.settings().enabled,true);
