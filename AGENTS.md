@@ -5,6 +5,7 @@ Applies to the entire Frame Art Manager repository. Human instructions take prec
 ## Mission and boundaries
 
 - Build a standalone, open-source, local-first, device-independent artwork curation and asset distribution platform. Home Assistant is an optional consumer, not a required runtime. Samsung Frame is the initial compatibility target, not the product boundary.
+- Core application, gallery, preparation, collections and asset retrieval must operate offline without required cloud services, external accounts, telemetry or external AI. Network access is limited to explicitly initiated external provider operations; optional provider credentials remain local. Backup and restore of user-owned library data are release requirements.
 - Develop in this repository under ChatGPT-assisted ownership. OpenCode is reserved for explicitly authorized infrastructure interaction and integration testing, not application development.
 - Existing household reminder artwork and automation are entirely excluded. Never traverse, import, validate, publish to, archive or modify any protected `bins/` path. Do not use copies of the existing reminder artwork.
 - All artwork providers must support explicit enablement, documented usage policy and conservative backend-enforced budgets; user credentials are server-side only. Follow [provider requirements](docs/PROVIDERS.md).
