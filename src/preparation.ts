@@ -10,7 +10,7 @@ export const PRESETS = [
   { id: 'portrait-hd', label: 'Full HD portrait', width: 1080, height: 1920 },
   { id: 'digital-frame', label: 'Digital frame', width: 1280, height: 800 },
 ] as const;
-export const DEFAULT_RECIPE: Recipe = { width: 3840, height: 2160, fit: 'contain', x: 50, y: 50, matte: '#e8e3d7', border: 0, quality: 92, grayscale: false, zoom: 100, trim: { ...ZERO_EDGES }, matteEdges: null, allowUpscale: false };
+export const DEFAULT_RECIPE: Recipe = { width: 3840, height: 2160, fit: 'contain', x: 50, y: 50, matte: '#e8e3d7', border: 0, quality: 92, grayscale: false, zoom: 100, trim: { ...ZERO_EDGES }, matteEdges: null, allowUpscale: true };
 export const TARGET_BYTES = 5 * 1024 * 1024;
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
