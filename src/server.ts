@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, LibraryError, MAX_BYTES, validateImage } from './library.ts';
 import { ChicagoClient } from './chicago.ts';
-import { CHICAGO_POLICY, ProviderError } from './provider-gateway.ts';
+import { ClevelandClient } from './cleveland.ts';
+import { CHICAGO_POLICY, CLEVELAND_POLICY, ProviderError } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { ProviderRegistry } from './providers.ts';
 import { CollectionError } from './collections.ts';
@@ -15,6 +16,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   const providers=registry??new ProviderRegistry();
   if(!providers.get('met'))providers.register({gateway:library.provider,client:museum});
   if(!registry){const gateway=library.createProviderGateway(CHICAGO_POLICY);providers.register({gateway,client:new ChicagoClient(()=>gateway.contact(),gateway.request)});}
+  if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   app.addHook('onRequest', async (req, reply) => {
