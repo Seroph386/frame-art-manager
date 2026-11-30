@@ -50,3 +50,35 @@ jobs:
       - name: Audit production dependencies
         if: always()
         run: npm audit --omit=dev --audit-level=high
+
+  container-smoke:
+    name: Docker build and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise Compose deployment
+        run: bash scripts/container-smoke.sh
+
+  publish-preview:
+    name: Publish explicitly requested GHCR preview
+    if: github.event_name == 'workflow_dispatch' && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main')
+    needs: [unit-tests, dependency-audit, container-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify publish candidate
+        run: bash scripts/container-smoke.sh
+      - name: Publish commit-tagged preview (no deployment)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
+          docker tag frame-art-manager:ci "$image"
+          docker push "$image"
+          docker logout ghcr.io
