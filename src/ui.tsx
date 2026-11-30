@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { CatalogArtwork } from './catalog.ts';
-import { interleaveResults, type SourcedArtwork as Artwork, type ProviderSearchResult, type MultiSearchResult, type SearchTarget } from './providers.ts';
+import type { SourcedArtwork as Artwork, MultiSearchResult, SearchTarget } from './providers.ts';
+import { createFeed, appendResults, nextTargets, retryTargets, type DiscoveryFeed } from './discovery-feed.ts';
 import type { ProviderGateway } from './provider-gateway.ts';
 import { Studio } from './studio.tsx';
 import { CollectionWorkspace } from './collection-workspace.tsx';
@@ -30,8 +31,11 @@ function App() {
   const [query, setQuery] = useState('winter landscape');
   const [scope, setScope] = useState('paintings');
   const [active, setActive] = useState({ query: '', scope: 'paintings' });
-  const [search, setSearch] = useState<ProviderSearchResult[] | null>(null);
+  const [search, setSearch] = useState<DiscoveryFeed | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingMore,setLoadingMore]=useState(false);
+  const more=search?nextTargets(search):[];
+  const retries=search?retryTargets(search):[];
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('');
@@ -63,15 +67,17 @@ function App() {
     void execute(async()=>{
       setSearch(null);setSelected(null);
       const result=await searchTargets(term,department,selectedProviders.map(p=>({providerId:p.policy.id,page:0})));
-      setActive({query:term,scope:department});setSearch(result.results);
+      setActive({query:term,scope:department});setSearch(appendResults(createFeed(selectedProviders.map(p=>p.policy.id)),result.results));
     });
   }
-  function browsePage(providerId:string,page:number){
-    if(!search)return;
+  function loadMore(targets:SearchTarget[]){
+    if(!search||!targets.length||busy)return;
     void execute(async()=>{
-      setSelected(null);
-      const result=await searchTargets(active.query,active.scope,[{providerId,page}]);
-      setSearch(old=>old?.map(p=>p.providerId===providerId?result.results[0]:p)??null);
+      setLoadingMore(true);
+      try{
+        const result=await searchTargets(active.query,active.scope,targets);
+        setSearch(old=>old?appendResults(old,result.results):null);
+      }finally{setLoadingMore(false);}
     });
   }
   const isSaved=(item:Artwork)=>catalog.providerImports.some(p=>p.provider_id===item.providerId&&p.object_id===String(item.objectId));
@@ -101,12 +107,14 @@ function App() {
     {view==='discover'&&hasProviders===true&&<>
       <section className="hero"><div><span className="eyebrow">MUSEUM COLLECTIONS · OPEN ACCESS</span><h2>Find art worth living with.</h2><p>Explore paintings by subject, artist or title. Save verified open-access originals into your own collection.</p></div><div className="frame" aria-hidden="true"/></section>
       <form className="toolbar" onSubmit={e=>{e.preventDefault();browse(query);}}><input aria-label="Search museum" value={query} onChange={e=>setQuery(e.target.value)} maxLength={200} required placeholder="Artist, painting or theme"/><select aria-label="Department" value={scope} onChange={e=>setScope(e.target.value)}><option value="paintings">Paintings</option><option value="all">All departments</option></select><button className="primary" disabled={busy||!selectedProviders.length}>{busy?'Working…':'Search'}</button></form>
-      <fieldset className="discovery-sources" disabled={busy}><legend>Search sources</legend><div className="toolbar"><button type="button" onClick={()=>{setChosenProviders(null);setSearch(null);setSelected(null);}}>All enabled</button><button type="button" onClick={()=>{setChosenProviders([]);setSearch(null);setSelected(null);}}>Clear selection</button></div><div className="source-options">{enabled.map(p=><label key={p.policy.id}><input type="checkbox" checked={selectedProviders.some(v=>v.policy.id===p.policy.id)} onChange={e=>toggleProvider(p.policy.id,e.target.checked)}/>{p.policy.name}</label>)}</div>{!selectedProviders.length&&<p className="muted">Select at least one source.</p>}</fieldset>
+      <details className="discovery-sources"><summary>Search sources <span className="muted">· {selectedProviders.length===enabled.length?'All enabled':selectedProviders.length+' selected'}</span></summary><fieldset disabled={busy}><div className="toolbar"><button type="button" onClick={()=>{setChosenProviders(null);setSearch(null);setSelected(null);}}>All enabled</button><button type="button" onClick={()=>{setChosenProviders([]);setSearch(null);setSelected(null);}}>Clear selection</button></div><div className="source-options">{enabled.map(p=><label key={p.policy.id}><input type="checkbox" checked={selectedProviders.some(v=>v.policy.id===p.policy.id)} onChange={e=>toggleProvider(p.policy.id,e.target.checked)}/>{p.policy.name}</label>)}</div>{!selectedProviders.length&&<p className="muted">Select at least one source.</p>}</fieldset></details>
       <div className="chips">{['Winter landscape','Impressionism','Flowers','Seascape','Still life'].map(term=><button disabled={busy||!selectedProviders.length} key={term} onClick={()=>{setQuery(term);browse(term);}}>{term}</button>)}</div>
-      {search?<><div className="section-head"><h2>{active.query}</h2><span className="muted">{interleaveResults(search).length} eligible artwork · {search.filter(p=>!!p.search).length} of {search.length} sources returned results</span></div>
-      <div className="discovery-status">{search.map(p=><section key={p.providerId} className="source-status"><strong>{providerName(p.providerId)}</strong>{p.search?<><small>{p.search.result.total} reported matches · page {p.search.result.page+1} · {p.search.result.items.length} eligible</small><small>{p.search.pages.reduce((n,v)=>n+v.inspected,0)} checked · {p.search.pages.reduce((n,v)=>n+v.excluded.length,0)} excluded · {p.search.pages.reduce((n,v)=>n+v.failures.length,0)} failed</small>{p.search.pages.some(v=>v.failures.length>0)&&<p className="muted">Partial results; some object requests failed.</p>}<div className="source-actions"><button disabled={busy||p.page===0} onClick={()=>browsePage(p.providerId,0)}>First page</button>{p.search.pages.some(v=>v.failures.length>0)&&<button disabled={busy} onClick={()=>browsePage(p.providerId,p.page)}>Retry page</button>}<button disabled={busy||p.search.result.nextPage===null} onClick={()=>{if(p.search?.result.nextPage!=null)browsePage(p.providerId,p.search.result.nextPage);}}>Next page →</button></div></>:<><p role="status" className="muted">{p.error}</p><button disabled={busy} onClick={()=>browsePage(p.providerId,p.page)}>Retry source</button></>}</section>)}</div>
-      <div className="grid">{interleaveResults(search).map(item=><article key={item.providerId+':'+item.objectId} className="art"><button className="art-image" onClick={()=>setSelected(item)}><img loading="lazy" decoding="async" src={previewUrl(item)} alt={item.title}/></button><div className="info"><h3>{item.title}</h3><p>{item.artist} {item.date&&' · '+item.date}</p><p className="art-source">{providerName(item.providerId)}</p><div className="card-actions"><span className="tag">CC0</span><a href={item.sourceUrl} target="_blank" rel="noreferrer">Museum ↗</a><button className="primary" disabled={busy||isSaved(item)} onClick={()=>save(item)}>{isSaved(item)?'Saved':'Save artwork'}</button></div></div></article>)}</div>
-      {!interleaveResults(search).length&&<div className="empty"><h2>{search.every(p=>!p.search)?'No sources returned results':'No eligible artwork on these pages'}</h2><p>Retry a source, try its next page or choose a different search.</p></div>}</>:<div className="empty"><h2>{busy?'Searching selected museums…':'Start exploring'}</h2><p>Search by artist or select a theme above.</p></div>}
+      {search?<><div className="section-head"><h2>{active.query}</h2><span className="muted">{search.items.length} artwork found · {search.sources.filter(p=>p.responded).length} of {search.sources.length} sources responded</span></div>
+      {retries.length>0&&<details className="discovery-warnings"><summary>{retries.length} source{retries.length===1?'':'s'} with incomplete results</summary>{search.sources.filter(p=>p.warning).map(p=><p key={p.providerId}><strong>{providerName(p.providerId)}:</strong> {p.warning}</p>)}</details>}
+      <div className="grid">{search.items.map(item=><article key={item.providerId+':'+item.objectId} className="art"><button className="art-image" onClick={()=>setSelected(item)}><img loading="lazy" decoding="async" src={previewUrl(item)} alt={item.title}/></button><div className="info"><h3>{item.title}</h3><p>{item.artist} {item.date&&' · '+item.date}</p><p className="art-source">{providerName(item.providerId)}</p><div className="card-actions"><span className="tag">CC0</span><a href={item.sourceUrl} target="_blank" rel="noreferrer">Museum ↗</a><button className="primary" disabled={busy||isSaved(item)} onClick={()=>save(item)}>{isSaved(item)?'Saved':'Save artwork'}</button></div></div></article>)}</div>
+      {!search.items.length&&<div className="empty"><h2>{search.sources.every(p=>!p.responded)?'No sources returned results':'No eligible artwork yet'}</h2><p>{more.length?'Load more artwork or try another search.':retries.length?'Retry incomplete sources or try another search.':'Try another search.'}</p></div>}
+      <div className="feed-footer"><p className="muted" role="status">{loadingMore?'Loading more artwork…':more.length?'Showing '+search.items.length+' artwork':'No more results from successful sources.'}</p><div className="feed-actions">{more.length>0&&<button className="primary" disabled={busy} onClick={()=>loadMore(more)}>{loadingMore?'Loading…':'Load more artwork'}</button>}{retries.length>0&&<button disabled={busy} onClick={()=>loadMore(retries)}>Retry incomplete sources</button>}</div></div>
+      </>:<div className="empty"><h2>{busy?'Searching selected museums…':'Start exploring'}</h2><p>Search by artist or select a theme above.</p></div>}
     </>}
     {view==='gallery'&&<><div className="stats"><div><strong>{catalog.items.length}</strong>Originals</div><div><strong>{catalog.providerImports.length}</strong>Museum objects</div><div><strong>{catalog.items.filter(a=>['personal','generated'].includes(a.source)).length}</strong>Local imports</div></div>
       <div className="toolbar"><input aria-label="Filter collection" value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Search collection"/><select aria-label="Source" value={source} onChange={e=>setSource(e.target.value)}><option value="">All sources</option>{(providers??[]).map(p=><option key={p.policy.id} value={p.policy.id}>{p.policy.name}</option>)}<option value="personal">Personal</option><option value="generated">Generated</option></select></div>
