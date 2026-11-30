@@ -1,17 +1,25 @@
 import sharp from 'sharp';
 
 export class PreparationError extends Error {}
-export type Recipe = { width: number; height: number; fit: 'cover' | 'contain'; x: number; y: number; matte: string; border: number; quality: number; grayscale: boolean };
+export type Edges = { left: number; right: number; top: number; bottom: number };
+const ZERO_EDGES: Edges = { left: 0, right: 0, top: 0, bottom: 0 };
+export type Recipe = { width: number; height: number; fit: 'cover' | 'contain'; x: number; y: number; matte: string; border: number; quality: number; grayscale: boolean; zoom: number; trim: Edges; matteEdges: Edges | null; allowUpscale: boolean };
 export const PRESETS = [
   { id: 'landscape-4k', label: '4K landscape', width: 3840, height: 2160 },
   { id: 'landscape-hd', label: 'Full HD landscape', width: 1920, height: 1080 },
   { id: 'portrait-hd', label: 'Full HD portrait', width: 1080, height: 1920 },
   { id: 'digital-frame', label: 'Digital frame', width: 1280, height: 800 },
 ] as const;
-export const DEFAULT_RECIPE: Recipe = { width: 3840, height: 2160, fit: 'contain', x: 50, y: 50, matte: '#e8e3d7', border: 0, quality: 92, grayscale: false };
+export const DEFAULT_RECIPE: Recipe = { width: 3840, height: 2160, fit: 'contain', x: 50, y: 50, matte: '#e8e3d7', border: 0, quality: 92, grayscale: false, zoom: 100, trim: { ...ZERO_EDGES }, matteEdges: null, allowUpscale: false };
 export const TARGET_BYTES = 5 * 1024 * 1024;
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+function edges(input: unknown, max: number): Edges {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PreparationError('Invalid edge settings');
+  const e = input as Record<string, unknown>;
+  if (!integer(e.left, 0, max) || !integer(e.right, 0, max) || !integer(e.top, 0, max) || !integer(e.bottom, 0, max)) throw new PreparationError('Invalid edge settings');
+  return { left: e.left, right: e.right, top: e.top, bottom: e.bottom };
 }
 export function parseRecipe(input: unknown): Recipe {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PreparationError('Invalid preparation settings');
@@ -23,26 +31,41 @@ export function parseRecipe(input: unknown): Recipe {
       !integer(r.quality, 60, 100) || typeof r.grayscale !== 'boolean') {
     throw new PreparationError('Invalid dimensions, placement, matte, border or quality');
   }
-  return { width: r.width, height: r.height, fit: r.fit, x: r.x, y: r.y, matte: r.matte.toLowerCase(), border: r.border, quality: r.quality, grayscale: r.grayscale };
+  // Older recipes omit the new controls; read them with their original defaults.
+  const zoom = r.zoom === undefined ? 100 : r.zoom;
+  const trim = r.trim === undefined ? { ...ZERO_EDGES } : edges(r.trim, 45);
+  const matteEdges = r.matteEdges === undefined || r.matteEdges === null ? null : edges(r.matteEdges, 4096);
+  const allowUpscale = r.allowUpscale === undefined ? false : r.allowUpscale;
+  if (!integer(zoom, 100, 300) || typeof allowUpscale !== 'boolean' ||
+      (matteEdges && (matteEdges.left + matteEdges.right > r.width - 64 || matteEdges.top + matteEdges.bottom > r.height - 64))) throw new PreparationError('Invalid zoom or matte dimensions');
+  return { width: r.width, height: r.height, fit: r.fit, x: r.x, y: r.y, matte: r.matte.toLowerCase(), border: r.border, quality: r.quality, grayscale: r.grayscale, zoom, trim, matteEdges, allowUpscale };
 }
 
-export type Geometry = { crop: { left: number; top: number; width: number; height: number }; imageWidth: number; imageHeight: number; left: number; top: number; right: number; bottom: number };
+export type Geometry = { crop: { left: number; top: number; width: number; height: number }; imageWidth: number; imageHeight: number; left: number; top: number; right: number; bottom: number; upscaled: boolean };
 export function geometry(sourceWidth: number, sourceHeight: number, r: Recipe): Geometry {
-  const w = r.width - 2*r.border, h = r.height - 2*r.border;
-  let cw = sourceWidth, ch = sourceHeight, iw: number, ih: number;
+  const m = r.matteEdges ?? { left: r.border, right: r.border, top: r.border, bottom: r.border };
+  const w = r.width - m.left - m.right, h = r.height - m.top - m.bottom;
+  const tl = Math.floor(sourceWidth * r.trim.left / 100), tt = Math.floor(sourceHeight * r.trim.top / 100);
+  const sw = sourceWidth - tl - Math.floor(sourceWidth * r.trim.right / 100);
+  const sh = sourceHeight - tt - Math.floor(sourceHeight * r.trim.bottom / 100);
+  let cw = sw, ch = sh, iw: number, ih: number;
   if (r.fit === 'cover') {
-    if (sourceWidth / sourceHeight > w / h) cw = Math.max(1, Math.floor(sourceHeight * w / h));
-    else ch = Math.max(1, Math.floor(sourceWidth * h / w));
-    if (cw < w || ch < h) throw new PreparationError('Crop would require upscaling. Choose a smaller output or preserve composition.');
+    if (sw / sh > w / h) cw = Math.max(1, Math.floor(sh * w / h));
+    else ch = Math.max(1, Math.floor(sw * h / w));
+  }
+  cw = Math.max(1, Math.floor(cw * 100 / r.zoom));
+  ch = Math.max(1, Math.floor(ch * 100 / r.zoom));
+  if (r.fit === 'cover') {
+    if (!r.allowUpscale && (cw < w || ch < h)) throw new PreparationError('Crop would require upscaling. Choose a smaller output, reduce zoom or explicitly allow upscaling.');
     iw = w; ih = h;
   } else {
-    const scale = Math.min(1, w / sourceWidth, h / sourceHeight);
-    iw = Math.max(1, Math.floor(sourceWidth * scale)); ih = Math.max(1, Math.floor(sourceHeight * scale));
+    const scale = Math.min(r.allowUpscale ? Infinity : 1, w / cw, h / ch);
+    iw = Math.max(1, Math.floor(cw * scale)); ih = Math.max(1, Math.floor(ch * scale));
   }
-  const left = r.border + Math.round((w - iw) * r.x / 100);
-  const top = r.border + Math.round((h - ih) * r.y / 100);
-  return { crop: { left: Math.round((sourceWidth - cw) * r.x / 100), top: Math.round((sourceHeight - ch) * r.y / 100), width: cw, height: ch },
-    imageWidth: iw, imageHeight: ih, left, top, right: r.width - iw - left, bottom: r.height - ih - top };
+  const left = m.left + Math.round((w - iw) * r.x / 100);
+  const top = m.top + Math.round((h - ih) * r.y / 100);
+  return { crop: { left: tl + Math.round((sw - cw) * r.x / 100), top: tt + Math.round((sh - ch) * r.y / 100), width: cw, height: ch },
+    imageWidth: iw, imageHeight: ih, left, top, right: r.width - iw - left, bottom: r.height - ih - top, upscaled: iw > cw || ih > ch };
 }
 
 export async function prepareImage(bytes: Buffer, input: unknown) {
@@ -75,4 +98,5 @@ export async function prepareImage(bytes: Buffer, input: unknown) {
   }
 }
 
-export type Derivative = { id: string; artworkId: string; sha256: string; recipe: Recipe; quality: number; bytes: number; width: number; height: number; imageWidth: number; imageHeight: number; sourceWidth: number; sourceHeight: number; approved: boolean; createdAt: string; profileVersion: 1 };
+export type Derivative = { id: string; artworkId: string; sha256: string; recipe: Recipe; quality: number; bytes: number; width: number; height: number; imageWidth: number; imageHeight: number; sourceWidth: number; sourceHeight: number; approved: boolean; createdAt: string; profileVersion: 1 | 2; crop?: Geometry['crop']; upscaled?: boolean };
+export type Preview = Omit<Derivative, 'id' | 'approved' | 'createdAt'>;
