@@ -7,7 +7,8 @@ import type { CatalogArtwork } from './catalog.ts';
 import type { ProviderArtwork as Artwork } from './providers.ts';
 import { ProviderGateway, PROVIDER_SCHEMA, type Policy } from './provider-gateway.ts';
 import { Collections, COLLECTION_SCHEMA } from './collections.ts';
-import { prepareImage, parseRecipe, PreparationError, type Derivative, type Preview } from './preparation.ts';
+import { AssetTokens } from './asset-tokens.ts';
+import { prepareImage, parseRecipe, PreparationError, PRESETS, TARGET_BYTES, type Derivative, type Preview } from './preparation.ts';
 
 export const MAX_BYTES = 20 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -77,6 +78,7 @@ export class Library {
   private readonly prepared: string;
   private preparing = false;
   readonly collections: Collections;
+  readonly assetTokens: AssetTokens;
   readonly provider: ProviderGateway;
   private readonly cacheDb: DatabaseSync;
   constructor(root: string) {
@@ -100,6 +102,8 @@ export class Library {
         sha256 TEXT NOT NULL, details TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0,1)));`);
       this.db.exec(COLLECTION_SCHEMA);
       this.collections = new Collections(this.db);
+      this.assetTokens = new AssetTokens(this.db);
+      this.db.exec('CREATE INDEX IF NOT EXISTS derivatives_approved_id ON derivatives(approved,id)');
       this.db.exec(PROVIDER_SCHEMA);
       this.db.exec(`CREATE TABLE IF NOT EXISTS provider_imports (provider_id TEXT NOT NULL, object_id TEXT NOT NULL, artwork_id TEXT NOT NULL REFERENCES artwork(id), source_url TEXT NOT NULL, object_date TEXT NOT NULL, license TEXT NOT NULL, PRIMARY KEY(provider_id,object_id));
         INSERT OR IGNORE INTO provider_imports SELECT 'met',CAST(object_id AS TEXT),artwork_id,source_url,object_date,'CC0' FROM met_imports;`);
@@ -291,6 +295,49 @@ export class Library {
   }
   collectionAssets(id: string): Derivative[] {
     return this.collections.approvedRows(id).map(row => this.derivativeRow(row));
+  }
+  // Public asset metadata deliberately excludes original paths, recipes and draft records.
+  private assetMetadata(row:Record<string,unknown>){
+    const d=this.derivativeRow(row);
+    if(!d.approved||!Number.isSafeInteger(d.bytes)||d.bytes<1||d.bytes>TARGET_BYTES||d.width!==d.recipe.width||d.height!==d.recipe.height)throw new LibraryError('Invalid approved asset record');
+    const a=this.get(d.artworkId);
+    if(!a)throw new LibraryError('Missing asset artwork');
+    return {id:d.id,artworkId:d.artworkId,title:a.title,artist:a.artist,source:a.source,license:a.license,
+      sha256:d.sha256,bytes:d.bytes,width:d.width,height:d.height,mediaType:'image/jpeg',approved:true,
+      profileVersion:d.profileVersion,profile:PRESETS.find(p=>p.width===d.width&&p.height===d.height)?.id??'custom',
+      createdAt:d.createdAt,downloadPath:'/api/v1/assets/'+d.id+'/image',thumbnailPath:'/api/v1/assets/'+d.id+'/thumbnail'};
+  }
+  approvedAsset(id:string){
+    if(!/^[0-9a-f]{64}$/.test(id))return null;
+    const row=this.db.prepare('SELECT * FROM derivatives WHERE id=? AND approved=1').get(id);
+    return row?this.assetMetadata(row):null;
+  }
+  approvedImage(id:string){
+    const asset=this.approvedAsset(id);
+    if(!asset)return null;
+    const bytes=readOriginal(join(this.prepared,id+'.jpg'),asset.sha256);
+    if(bytes.length!==asset.bytes)throw new LibraryError('Asset size mismatch');
+    return {asset,bytes};
+  }
+  approvedAssets(options:{after:string;limit:number;collection?:string;width?:number;height?:number;profile?:string}){
+    const args:(string|number)[]=[options.after];
+    let sql='SELECT d.* FROM derivatives d WHERE d.approved=1 AND d.id>?';
+    if(options.collection){sql+=' AND EXISTS (SELECT 1 FROM collection_members m WHERE m.artwork_id=d.artwork_id AND m.collection_id=?)';args.push(options.collection);}
+    if(options.width!==undefined){sql+=" AND json_extract(d.details,'$.width')=?";args.push(options.width);}
+    if(options.height!==undefined){sql+=" AND json_extract(d.details,'$.height')=?";args.push(options.height);}
+    if(options.profile==='custom'){
+      for(const p of PRESETS){sql+=" AND NOT (json_extract(d.details,'$.width')=? AND json_extract(d.details,'$.height')=?)";args.push(p.width,p.height);}
+    }
+    const rows=this.db.prepare(sql+' ORDER BY d.id LIMIT ?').all(...args,options.limit+1);
+    const items=rows.slice(0,options.limit).map(row=>this.assetMetadata(row));
+    return {items,nextCursor:rows.length>options.limit?items[items.length-1].id:null};
+  }
+  approvedCollections(after:string,limit:number){
+    const rows=this.db.prepare(`SELECT c.id,c.name,c.description,COUNT(DISTINCT m.artwork_id) AS artworkCount,COUNT(d.id) AS assetCount
+      FROM collections c JOIN collection_members m ON m.collection_id=c.id JOIN derivatives d ON d.artwork_id=m.artwork_id AND d.approved=1
+      WHERE c.id>? GROUP BY c.id ORDER BY c.id LIMIT ?`).all(after,limit+1);
+    const items=rows.slice(0,limit).map(row=>({id:String(row.id),name:String(row.name),description:String(row.description),artworkCount:Number(row.artworkCount),assetCount:Number(row.assetCount)}));
+    return {items,nextCursor:rows.length>limit?items[items.length-1].id:null};
   }
   close() { this.cacheDb.close(); this.db.close(); }
 }
