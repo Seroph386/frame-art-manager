@@ -9,7 +9,7 @@ import { DEFAULT_RECIPE, geometry, parseRecipe, prepareImage, TARGET_BYTES } fro
 import { Library } from '../src/library.ts';
 import { createServer } from '../src/server.ts';
 
-const recipe = { ...DEFAULT_RECIPE, width: 128, height: 64 };
+const recipe = { ...DEFAULT_RECIPE, width: 128, height: 64, allowUpscale: false };
 const source = () => sharp({ create: { width: 256, height: 192, channels: 3, background: '#8f5544' } }).png().toBuffer();
 
 test('generic crop geometry honors placement and border', () => {
@@ -114,7 +114,7 @@ test('studio persists distinct versions, gates downloads on approval, and preser
   try { assert.equal(reopened.derivatives(art.id).length,1); assert.ok(reopened.preparedImage(other.json().id)); } finally { reopened.close(); }
 });
 test('real 4K output uses a matte instead of upscaling a small source', async () => {
-  const result = await prepareImage(await source(), DEFAULT_RECIPE);
+  const result = await prepareImage(await source(), {...DEFAULT_RECIPE, allowUpscale:false});
   assert.equal(result.geometry.imageWidth,256);
   assert.equal(result.geometry.imageHeight,192);
   assert.ok(result.bytes.length <= TARGET_BYTES);
@@ -123,7 +123,7 @@ test('real 4K output uses a matte instead of upscaling a small source', async ()
 });
 
 test('independent trim, zoom, asymmetric matte and explicit upscaling', async () => {
-  const r = parseRecipe({...DEFAULT_RECIPE,width:200,height:120,fit:'contain',trim:{left:10,right:20,top:10,bottom:20},zoom:200,matteEdges:{left:10,right:30,top:5,bottom:15}});
+  const r = parseRecipe({...DEFAULT_RECIPE,width:200,height:120,fit:'contain',allowUpscale:false,trim:{left:10,right:20,top:10,bottom:20},zoom:200,matteEdges:{left:10,right:30,top:5,bottom:15}});
   const g = geometry(400,200,r);
   assert.deepEqual(g.crop,{left:110,top:55,width:140,height:70});
   assert.equal(g.imageWidth,140);
@@ -150,5 +150,18 @@ test('trim removes a synthetic photographed frame on all four sides', async () =
 });
 test('old recipes remain readable with neutral defaults', () => {
   const {zoom,trim,matteEdges,allowUpscale,...legacy} = DEFAULT_RECIPE;
-  assert.deepEqual(parseRecipe(legacy),DEFAULT_RECIPE);
+  assert.deepEqual(parseRecipe(legacy),{...DEFAULT_RECIPE,allowUpscale:false});
+});
+
+test('new editor defaults resize a smaller source to a 4K display, preserving composition', async () => {
+  const result = await prepareImage(await source(), DEFAULT_RECIPE);
+  assert.equal(result.geometry.upscaled,true);
+  assert.deepEqual([result.geometry.imageWidth,result.geometry.imageHeight],[2880,2160]);
+  assert.deepEqual([result.geometry.left,result.geometry.right],[480,480]);
+  const meta = await sharp(result.bytes).metadata();
+  assert.deepEqual([meta.width,meta.height],[3840,2160]);
+  const cover = geometry(1920,1080,{...DEFAULT_RECIPE,fit:'cover'});
+  assert.equal(cover.upscaled,true);
+  assert.deepEqual([cover.imageWidth,cover.imageHeight],[3840,2160]);
+  assert.equal(geometry(7680,4320,{...DEFAULT_RECIPE,fit:'cover'}).upscaled,false);
 });
