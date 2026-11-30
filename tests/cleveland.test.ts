@@ -92,7 +92,9 @@ test('Cleveland save uses shared library, provenance and deduplication',async t=
   assert.equal((await app.inject({method:'POST',url:'/api/discover/1/save?provider=cleveland',headers})).statusCode,200);
   assert.equal(calls,before);
   assert.equal((await app.inject({method:'PUT',url:'/api/providers/cleveland',headers,payload:{...gateway.settings(),enabled:false}})).statusCode,200);
-  assert.equal((await app.inject({url:'/api/discover/1/preview?provider=cleveland',headers})).statusCode,400);
+  const local=await app.inject({url:'/api/discover/1/preview?provider=cleveland',headers});
+  assert.equal(local.statusCode,200);assert.deepEqual(local.rawPayload,jpeg);
+  assert.equal((await app.inject({url:'/api/discover/999/preview?provider=cleveland',headers})).statusCode,400);
   assert.equal(calls,before);
 });
 test('production registry includes Cleveland disabled and configured without credentials',async t=>{
