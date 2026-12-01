@@ -4,7 +4,7 @@ import { join, isAbsolute, parse, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { CatalogArtwork } from './catalog.ts';
-import { validProviderId, type ProviderArtwork as Artwork } from './providers.ts';
+import { validProviderLicense, validProviderId, type ProviderArtwork as Artwork } from './providers.ts';
 import { ProviderGateway, PROVIDER_SCHEMA, type Policy } from './provider-gateway.ts';
 import { Collections, COLLECTION_SCHEMA } from './collections.ts';
 import { AssetTokens } from './asset-tokens.ts';
@@ -155,7 +155,7 @@ export class Library {
     const title = metadata.title.trim();
     if (!title || title.length > 500 || metadata.artist.length > 500 || metadata.license.length > 500 ||
       (met ? !/^[a-z][a-z0-9-]{0,39}$/.test(metadata.source)||['personal','generated'].includes(metadata.source) : !['personal','generated'].includes(metadata.source))) throw new LibraryError('Invalid artwork metadata');
-    if (met && (met.license !== 'CC0' || metadata.license !== 'CC0' || !validProviderId(metadata.source,met.objectId))) throw new LibraryError('Invalid museum provenance');
+    if (met && (!validProviderLicense(metadata.source,met.license) || metadata.license !== met.license || !validProviderId(metadata.source,met.objectId))) throw new LibraryError('Invalid museum provenance');
     const { format, width, height } = await validateImage(bytes);
     const id = createHash('sha256').update(bytes).digest('hex');
     const destination = checked(join(this.originals, id + (format === 'PNG' ? '.png' : '.jpg')), true);
