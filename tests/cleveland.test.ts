@@ -102,7 +102,7 @@ test('production registry includes Cleveland disabled and configured without cre
   const app=createServer(new Library(root));
   t.after(async()=>{await app.close();rmSync(root,{recursive:true,force:true});});
   const result=await app.inject({url:'/api/providers',headers:{host:'localhost'}});
-  assert.equal(result.json().items.length,4);
+  assert.equal(result.json().items.length,5);
   const c=result.json().items.find((p:{policy:{id:string}})=>p.policy.id==='cleveland');
   assert.ok(c);assert.equal(c.settings.enabled,false);assert.equal(c.configured,true);
 });
