@@ -12,9 +12,10 @@ import { AssetAccessError } from './asset-tokens.ts';
 import { createAssetServer } from './asset-server.ts';
 import { ChicagoClient } from './chicago.ts';
 import { ClevelandClient } from './cleveland.ts';
+import { WikimediaClient } from './wikimedia.ts';
 import { SmithsonianClient } from './smithsonian.ts';
 import { ProviderCredentials, smithsonianCredential } from './provider-credentials.ts';
-import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, ProviderError, withPreviewSignal } from './provider-gateway.ts';
+import { CHICAGO_POLICY, CLEVELAND_POLICY, SMITHSONIAN_POLICY, WIKIMEDIA_POLICY, ProviderError, withPreviewSignal } from './provider-gateway.ts';
 import { MetClient, MetError } from './met.ts';
 import { ProviderRegistry, validProviderId, type SearchTarget, type ProviderSearchResult } from './providers.ts';
 import { CollectionError } from './collections.ts';
@@ -28,6 +29,7 @@ export function createServer(library: Library, museum = new MetClient(fetch, lib
   if(!registry){const gateway=library.createProviderGateway(CLEVELAND_POLICY);providers.register({gateway,client:new ClevelandClient(gateway.request,fetch,gateway.cachedMetadata)});}
   const credentials=registry?null:new ProviderCredentials(library.root,smithsonianKey);
   if(credentials){const gateway=library.createProviderGateway(SMITHSONIAN_POLICY,credentials.get,credentials.source);providers.register({gateway,client:new SmithsonianClient(credentials.get,gateway.request,fetch,gateway.cachedMetadata)});}
+  if(!registry){const gateway=library.createProviderGateway(WIKIMEDIA_POLICY);providers.register({gateway,client:new WikimediaClient(gateway.request,fetch,gateway.cachedMetadata)});}
   function provider(id:string){const entry=providers.get(id);if(!entry)throw new ProviderError('Unknown artwork provider');return entry;}
   const app = Fastify({ bodyLimit: MAX_BYTES, logger: false });
   let authWindow=Date.now(),authFailures=0;
