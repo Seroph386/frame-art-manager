@@ -17,8 +17,9 @@ function plain(value:unknown):string{
 const value=(meta:Record<string,unknown>,key:string)=>record(meta[key]).value;
 function license(meta:Record<string,unknown>):ProviderLicense|null{
   const name=value(meta,'LicenseShortName'),copyright=value(meta,'Copyrighted'),attribution=value(meta,'AttributionRequired'),restrictions=value(meta,'Restrictions');
-  if(attribution!==undefined&&attribution!==false&&attribution!=='false')return null;
+  if(attribution!==undefined&&attribution!==false&&attribution!=='false'&&attribution!=='False')return null;
   if(restrictions!==undefined&&restrictions!==''&&!(Array.isArray(restrictions)&&restrictions.length===0))return null;
+  if(value(meta,'DeletionReason')||[true,'true','True'].includes(value(meta,'NonFree') as never))return null;
   if(copyright!==false&&copyright!=='False'&&copyright!=='false')return null;
   if(name==='CC0'||name==='CC0 1.0')return 'CC0';
   if(name==='Public domain'||name==='Public Domain')return 'Public domain';
@@ -66,7 +67,7 @@ export class WikimediaClient implements ArtworkProvider{
   private readonly searchPages:SearchMetadataIndex;
   constructor(transport:ProviderTransport,request:typeof fetch=fetch,cachedMetadata:(url:string)=>Buffer|null=()=>null){this.transport=transport;this.request=request;this.searchPages=new SearchMetadataIndex(cachedMetadata);}
   private url(params:Record<string,string>){
-    return BASE+'?'+new URLSearchParams({action:'query',format:'json',formatversion:'2',maxlag:'5',prop:'imageinfo',iiprop:'url|size|mime|extmetadata',iiurlwidth:'800',iiextmetadatalanguage:'en',iiextmetadatafilter:'LicenseShortName|Copyrighted|AttributionRequired|Restrictions|Artist|ObjectName|DateTimeOriginal',...params});
+    return BASE+'?'+new URLSearchParams({action:'query',format:'json',formatversion:'2',maxlag:'5',prop:'imageinfo',iiprop:'url|size|mime|extmetadata',iiurlwidth:'800',iiextmetadatalanguage:'en',iiextmetadatafilter:'LicenseShortName|Copyrighted|AttributionRequired|Restrictions|DeletionReason|NonFree|Artist|ObjectName|DateTimeOriginal',...params});
   }
   private async get(url:string,kind:RequestKind,fresh=false,search=false){
     const spec:RequestSpec={url,kind,fresh,search};
