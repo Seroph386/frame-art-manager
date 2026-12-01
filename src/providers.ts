@@ -1,8 +1,11 @@
 import type { ProviderGateway } from './provider-gateway.ts';
 
+export type ProviderLicense = 'CC0'|'Public domain';
+export function validProviderLicense(provider:string,license:unknown):license is ProviderLicense{return license==='CC0'||(provider==='wikimedia'&&license==='Public domain');}
+
 export type ProviderArtwork = {
   objectId:number|string; title:string; artist:string; date:string;
-  license:'CC0'; sourceUrl:string; image:string; preview:string;
+  license:ProviderLicense; sourceUrl:string; image:string; preview:string;
 };
 export type ExcludedArtwork = {objectId:number|string;title?:string;reason:'not_found'|'not_public_domain'|'missing_primary_image'|'unsupported_image_url'};
 export type DiscoveryPage = {total:number;page:number;items:ProviderArtwork[];failures:{objectId:number|string;message:string}[];excluded:ExcludedArtwork[];inspected:number;nextPage:number|null};
