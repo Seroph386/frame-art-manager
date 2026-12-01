@@ -153,3 +153,37 @@ test('Commons connection check uses one known file lookup and reports exclusion 
   mode='restricted';await assert.rejects(client.testConnection(),/reference file was excluded: not_public_domain/);assert.equal(calls,2);
   mode='missing';await assert.rejects(client.testConnection(),/reference file was missing or unexpected/);assert.equal(calls,3);
 });
+
+test('Commons accepts imageinfo provenance on originals and thumbnails but rejects unknown or duplicate query parameters',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  const tracking='?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=';
+  const original='https://upload.wikimedia.org/wikipedia/commons/a/ab/Fixture_1.jpg'+tracking+'original';
+  const thumb='https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Fixture_1.jpg/960px-Fixture_1.jpg'+tracking+'thumbnail';
+  const rows=[file(1,{url:original,thumburl:thumb}),file(2,{url:original+'&redirect=https://evil.example'}),file(3,{thumburl:thumb+'&utm_source=commons.wikimedia.org'}),file(4,{url:original.replace('commons.wikimedia.org','evil.example')})];
+  const calls:string[]=[];
+  const client=new WikimediaClient(gateway.request,async input=>{
+    const u=new URL(String(input));calls.push(u.href);
+    if(u.host!=='commons.wikimedia.org'){
+      assert.equal(u.searchParams.get('utm_source'),'commons.wikimedia.org');
+      assert.equal(u.searchParams.get('utm_campaign'),'imageinfo');
+      return new Response('image');
+    }
+    if(u.searchParams.has('generator'))return Response.json({batchcomplete:true,query:{pages:rows}});
+    return Response.json({batchcomplete:true,query:{pages:[rows[0]]}});
+  },gateway.cachedMetadata);
+  const result=await client.search('Monet',0,false);
+  assert.deepEqual(result.items.map(v=>v.objectId),[1]);assert.equal(result.excluded.length,3);
+  await client.preview(1);await client.preview(1);assert.equal(calls.length,2);
+  await client.download(1);assert.equal(calls.length,4);
+  assert.equal(new URL(calls[3]).searchParams.get('utm_content'),'original');
+});
+test('Commons reference diagnostics distinguish original URL, preview URL and size validation',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  let extra:Record<string,unknown>={url:'https://evil.example/a.jpg'};
+  const client=new WikimediaClient(gateway.request,async()=>Response.json({batchcomplete:true,query:{pages:[{...file(1,extra),title:'File:Monet Water Lilies 1916.jpg'}]}}),gateway.cachedMetadata);
+  await assert.rejects(client.testConnection(),/original URL failed validation/);
+  extra={thumburl:'https://evil.example/a.jpg'};
+  await assert.rejects(client.testConnection(),/thumbnail URL failed validation/);
+  extra={size:21000001};
+  await assert.rejects(client.testConnection(),/original exceeds byte\/pixel limit/);
+});
