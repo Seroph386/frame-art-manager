@@ -32,7 +32,7 @@ function imageUrl(raw:unknown,thumbnail=false):string|null{
     if(u.protocol!=='https:'||(u.host!=='upload.wikimedia.org'&&!(thumbnail&&u.host==='thumb.wikimedia.org'&&u.pathname.startsWith('/wikipedia/commons/thumb/')))||u.username||u.password||u.hash||!u.pathname.startsWith('/wikipedia/commons/'))return null;
     // Wikimedia adds provenance parameters to imageinfo URLs. Preserve the
     // documented values for their traffic accounting; reject all other queries.
-    const allowed:Record<string,readonly string[]>={utm_source:['commons.wikimedia.org'],utm_campaign:['imageinfo'],utm_content:['original','thumbnail']};
+    const allowed:Record<string,readonly string[]>={utm_source:['commons.wikimedia.org'],utm_campaign:['imageinfo'],utm_content:thumbnail?['original','thumbnail','thumbnail_unscaled']:['original']};
     const seen=new Set<string>();
     for(const [key,value] of u.searchParams){
       if(seen.has(key)||!Object.hasOwn(allowed,key)||!allowed[key].includes(value))return null;
@@ -61,6 +61,13 @@ function normalize(input:unknown):Normalized{
   const image=imageUrl(ii.url),preview=imageUrl(ii.thumburl??ii.url,true);
   if(!image)return exclude('unsupported_image_url','original URL failed validation');
   if(!preview)return exclude('unsupported_image_url','thumbnail URL failed validation');
+  // When a source is smaller than the requested rendition, MediaWiki may
+  // return the original as its thumbnail with a distinct provenance label.
+  // Accept that label only for the very same validated original file.
+  const previewUrl=new URL(preview),originalUrl=new URL(image);
+  if(previewUrl.searchParams.get('utm_content')==='thumbnail_unscaled'&&
+    (previewUrl.origin!==originalUrl.origin||previewUrl.pathname!==originalUrl.pathname))
+    return exclude('unsupported_image_url','unscaled thumbnail does not match original');
   return {artwork:{objectId:id,title,artist:plain(value(meta,'Artist'))||'Unknown artist',date:plain(value(meta,'DateTimeOriginal')),license:rights,sourceUrl:'https://commons.wikimedia.org/wiki/Special:Redirect/page/'+id,image,preview}};
 }
 async function bounded(response:Response,max:number):Promise<Buffer>{
