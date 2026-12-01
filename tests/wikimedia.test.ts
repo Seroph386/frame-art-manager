@@ -1,0 +1,111 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import sharp from 'sharp';
+import {WikimediaClient} from '../src/wikimedia.ts';
+import {WIKIMEDIA_POLICY,PROVIDER_SCHEMA,ProviderGateway} from '../src/provider-gateway.ts';
+import {ProviderRegistry} from '../src/providers.ts';
+import {Library} from '../src/library.ts';
+import {createServer} from '../src/server.ts';
+import {createManagedBackup,managedBundle} from '../src/backup.ts';
+import {previewMerge,mergeBackup} from '../src/backup-merge.ts';
+
+const meta=(v:unknown)=>({value:v});
+const file=(id:number,extra:Record<string,unknown>={},rights:Record<string,unknown>={})=>({
+  pageid:id,ns:6,title:'File:Fixture '+id+'.jpg',index:id,
+  imageinfo:[{mime:'image/jpeg',size:100000,width:1800,height:1000,
+    url:'https://upload.wikimedia.org/wikipedia/commons/a/ab/Fixture_'+id+'.jpg',
+    thumburl:'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Fixture_'+id+'.jpg/800px-Fixture_'+id+'.jpg',
+    extmetadata:{LicenseShortName:meta('Public domain'),Copyrighted:meta('False'),AttributionRequired:meta('false'),Restrictions:meta(''),Artist:meta('<a href="/wiki/Artist">Fixture Artist</a>'),ObjectName:meta('Fixture &amp; art'),DateTimeOriginal:meta('1900'),...rights},...extra}]
+});
+function setup(){
+  const db=new DatabaseSync(':memory:');db.exec(PROVIDER_SCHEMA);let now=1800000000000;
+  const clock={now:()=>now,sleep:async(ms:number)=>{now+=ms;}};
+  const gateway=new ProviderGateway(db,WIKIMEDIA_POLICY,clock);
+  gateway.update({...gateway.settings(),enabled:true});return {db,gateway,clock};
+}
+test('Commons batches search metadata, preserves licenses, rejects restricted and unsafe files, and reuses cached previews',async t=>{
+  const {db,gateway,clock}=setup();t.after(()=>db.close());
+  let searches=0,objects=0,images=0,allowed=true;
+  const client=new WikimediaClient(gateway.request,async(input,init)=>{
+    const u=new URL(String(input));assert.match(new Headers(init?.headers).get('User-Agent')??'',/FrameArtManager.*https:\/\/github.com/);
+    assert.equal(init?.redirect,'error');
+    if(u.host==='upload.wikimedia.org'){images++;return new Response('fixture image');}
+    assert.equal(u.searchParams.get('maxlag'),'5');
+    assert.match(u.searchParams.get('iiprop')??'',/extmetadata/);
+    if(u.searchParams.has('generator')){
+      searches++;assert.equal(u.searchParams.get('gsrnamespace'),'6');
+      assert.equal(u.searchParams.get('gsrlimit'),'10');
+      return Response.json({batchcomplete:true,continue:{gsroffset:10,continue:'gsroffset||'},query:{pages:[
+        file(2,{}, {LicenseShortName:meta('CC0')}),
+        file(1),
+        file(3,{}, {Copyrighted:meta('True'),LicenseShortName:meta('CC BY-SA 4.0')}),
+        file(4,{}, {Restrictions:meta(['trademark'])}),
+        file(5,{url:'https://example.org/file.jpg'}),
+        file(6,{size:21000001}),
+        file(7,{}, {DeletionReason:meta('Under review')}),
+        file(8,{mime:'image/svg+xml'}),
+        file(9,{}, {AttributionRequired:meta('true')})
+      ]}});
+    }
+    objects++;const id=Number(u.searchParams.get('pageids'));
+    return Response.json({batchcomplete:true,query:{pages:[file(id,{},allowed?{}:{Copyrighted:meta('True')})]}});
+  },gateway.cachedMetadata);
+  const first=await client.search('landscape',0,false);
+  assert.deepEqual(first.items.map(x=>[x.objectId,x.license]),[[1,'Public domain'],[2,'CC0']]);
+  assert.equal(first.items[0].artist,'Fixture Artist');assert.equal(first.items[0].title,'Fixture & art');
+  assert.equal(first.nextPage,1);assert.equal(first.excluded.length,7);
+  await Promise.all([client.preview(1),client.preview(2),client.preview(1)]);
+  assert.deepEqual([searches,objects,images],[1,0,2]);
+  await client.search('landscape',0,false);await client.preview(1);
+  assert.deepEqual([searches,objects,images],[1,0,2]);
+  allowed=false;await assert.rejects(client.download(1),/No verified/);
+  assert.deepEqual([searches,objects,images],[1,1,2]);
+  allowed=true;await clock.sleep(16*60000);
+  await client.preview(2);assert.equal(objects,2);
+  gateway.update({...gateway.settings(),enabled:false});await assert.rejects(client.preview(1),/disabled/);
+});
+test('Commons respects maxlag and HTTP 503 cooldown without retries or caching error payloads',async t=>{
+  const {db,gateway,clock}=setup();t.after(()=>db.close());
+  let calls=0;
+  const client=new WikimediaClient(gateway.request,async()=>{
+    calls++;
+    return calls===1?Response.json({error:{code:'maxlag'}},{headers:{'Retry-After':'120'}}):new Response(null,{status:503,headers:{'Retry-After':'180'}});
+  },gateway.cachedMetadata);
+  await assert.rejects(client.search('landscape'),/pause/);
+  assert.equal(gateway.status().cooldownUntil,clock.now()+120000);
+  await assert.rejects(client.search('landscape'),/cooling down/);assert.equal(calls,1);
+  await clock.sleep(120000);
+  await assert.rejects(client.search('landscape'),/503/);assert.equal(calls,2);
+  assert.equal(gateway.status().cooldownUntil,clock.now()+180000);
+  assert.equal(gateway.status().cacheEntries,0);
+});
+test('Commons public domain import preserves provenance through portable backup and restore',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'fam-commons-'));
+  const lib=new Library(join(root,'source')),target=new Library(join(root,'target'));
+  const registry=new ProviderRegistry(),gateway=lib.createProviderGateway(WIKIMEDIA_POLICY);
+  gateway.update({...gateway.settings(),enabled:true});
+  const jpeg=await sharp({create:{width:64,height:64,channels:3,background:'blue'}}).jpeg().toBuffer();
+  const client=new WikimediaClient(async(_spec,send)=>send(),async(input)=>String(input).includes('upload.wikimedia.org')?new Response(new Uint8Array(jpeg)):Response.json({batchcomplete:true,query:{pages:[file(12)]}}));
+  registry.register({gateway,client});
+  const app=createServer(lib,undefined,undefined,registry);
+  t.after(async()=>{await app.close();target.close();rmSync(root,{recursive:true,force:true});});
+  const saved=await app.inject({method:'POST',url:'/api/discover/12/save?provider=wikimedia',headers:{host:'localhost'}});
+  assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().license,'Public domain');
+  assert.equal(lib.providerImports()[0].license,'Public domain');
+  const backup=createManagedBackup(lib.root),bundle=managedBundle(lib.root,backup.id);
+  const plan=previewMerge(target.root,bundle);
+  mergeBackup(target.root,bundle,{planId:plan.planId,choices:Object.fromEntries(plan.conflicts.map(c=>[c.id,'backup'])),restoreTokens:false});
+  assert.equal(target.savedProvider('wikimedia',12)?.license,'Public domain');
+  assert.equal(target.providerImports()[0].source_url,'https://commons.wikimedia.org/wiki/Special:Redirect/page/12');
+});
+test('production Commons provider is opt-in and needs no account',async t=>{
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'fam-commons-default-'));
+  const app=createServer(new Library(root));t.after(async()=>{await app.close();rmSync(root,{recursive:true,force:true});});
+  const list=await app.inject({url:'/api/providers',headers:{host:'localhost'}});
+  const commons=list.json().items.find((v:{policy:{id:string}})=>v.policy.id==='wikimedia');
+  assert.ok(commons);assert.equal(commons.settings.enabled,false);assert.equal(commons.configured,true);
+});
