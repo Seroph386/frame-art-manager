@@ -37,9 +37,16 @@ export const SMITHSONIAN_POLICY={
   metadataHost:'api.si.edu',metadataPrefix:'/openaccess/api/v1.0/',imageHost:'ids.si.edu',imagePrefix:'/ids/',
   keyRequired:true,
 } as const;
+export const WIKIMEDIA_POLICY={
+  id:'wikimedia',name:'Wikimedia Commons',authentication:'none',rights:'Explicit CC0 and public-domain images only',
+  documentation:'https://www.mediawiki.org/wiki/API:Imageinfo',terms:'https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_API_Usage_Guidelines',
+  reviewed:'2026-11-30',publishedLimit:'200 API requests/minute for compliant identified unauthenticated clients; limits may change',
+  ceilings:{perMinute:30,perDay:1000,imagesPerMinute:20},minIntervalMs:2000,imageIntervalMs:3000,
+  metadataHost:'commons.wikimedia.org',metadataPrefix:'/w/api.php',imageHost:'upload.wikimedia.org',imagePrefix:'/wikipedia/commons/',
+} as const;
 export type ProviderSettings = { enabled:boolean; perMinute:number; perDay:number; imagesPerMinute:number };
 export type RequestKind = 'metadata'|'preview'|'download';
-export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number };
+export type RequestSpec = { url:string; kind:RequestKind; fresh?:boolean; cacheMaxAgeMs?:number; search?:boolean };
 export type ProviderTransport = (spec:RequestSpec, send:()=>Promise<Buffer>)=>Promise<Buffer>;
 export const PROVIDER_SCHEMA = `
  CREATE TABLE IF NOT EXISTS provider_settings (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, per_minute INTEGER NOT NULL, per_day INTEGER NOT NULL, images_per_minute INTEGER NOT NULL, cooldown_until INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0);
@@ -154,7 +161,7 @@ export class ProviderGateway {
     this.assertEnabled();
     const r=this.row(),now=this.clock.now();
     if(r.blocked===1)throw new ProviderError('Provider paused after HTTP 403; review access and resume in Settings');
-    if(Number(r.cooldown_until)>now)throw new ProviderError('Provider is cooling down after HTTP 429');
+    if(Number(r.cooldown_until)>now)throw new ProviderError('Provider is cooling down after upstream throttling or overload');
   }
   private validate(spec:RequestSpec){
     const u=new URL(spec.url);
@@ -186,7 +193,7 @@ export class ProviderGateway {
       }catch(error){
         const e=(error&&typeof error==='object'?error:{}) as {status?:number;retryAfter?:string};
         if(e.status===403)this.db.prepare('UPDATE provider_settings SET blocked=1 WHERE id=?').run(this.policy.id);
-        if(e.status===429){
+        if(e.status===429||e.status===503){
           const v=e.retryAfter??'';
           const parsed=/^\d+$/.test(v)?this.clock.now()+Number(v)*1000:Date.parse(v);
           const until=Number.isSafeInteger(parsed)?Math.max(this.clock.now()+MINUTE,parsed):this.clock.now()+MINUTE;
@@ -217,7 +224,7 @@ export class ProviderGateway {
     const subscribers=new Set<AbortSignal|undefined>([signal]);
     const work=this.tail.then(()=>this.execute(spec,send,generation,subscribers)).then(bytes=>{
       if(cacheable&&generation===this.generation&&epoch===this.cacheEpoch){
-        const ttl=spec.kind==='preview'?7*DAY:(new URL(spec.url).pathname.endsWith('/search')||(this.id==='cleveland'&&new URL(spec.url).pathname==='/api/artworks'))?15*MINUTE:DAY;
+        const ttl=spec.kind==='preview'?7*DAY:(spec.search||new URL(spec.url).pathname.endsWith('/search')||(this.id==='cleveland'&&new URL(spec.url).pathname==='/api/artworks'))?15*MINUTE:DAY;
         const now=this.clock.now();
         this.cache.put(key,bytes,now+Math.min(ttl,spec.cacheMaxAgeMs??ttl),now);
       }
