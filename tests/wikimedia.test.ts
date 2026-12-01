@@ -187,3 +187,29 @@ test('Commons reference diagnostics distinguish original URL, preview URL and si
   extra={size:21000001};
   await assert.rejects(client.testConnection(),/original exceeds byte\/pixel limit/);
 });
+
+
+test('Commons small originals may be returned as thumbnail_unscaled with the same verified file path',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  const title='File:Monet Water Lilies 1916.jpg';
+  const base='https://upload.wikimedia.org/wikipedia/commons/a/ab/Monet_Water_Lilies_1916.jpg';
+  const tags='?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=';
+  const original=base+tags+'original',thumb=base+tags+'thumbnail_unscaled';
+  const eligible={...file(1,{url:original,thumburl:thumb,width:601,height:600,size:71000}),title};
+  const rows=[eligible,file(2,{url:original,thumburl:thumb.replace('1916.jpg','1917.jpg')}),file(3,{url:thumb,thumburl:thumb}),file(4,{url:original,thumburl:thumb.replace('upload.wikimedia.org','evil.example')})];
+  let metadata=0,images=0;
+  const client=new WikimediaClient(gateway.request,async input=>{
+    const url=new URL(String(input));
+    if(url.host==='upload.wikimedia.org'){
+      images++;assert.equal(url.searchParams.get('utm_content'),'thumbnail_unscaled');
+      return new Response('fixture image');
+    }
+    metadata++;
+    return Response.json({batchcomplete:true,query:{pages:url.searchParams.has('titles')?[eligible]:rows}});
+  },gateway.cachedMetadata);
+  await client.testConnection();assert.equal(metadata,1);
+  const result=await client.search('Monet',0,false);
+  assert.deepEqual(result.items.map(a=>a.objectId),[1]);assert.equal(result.excluded.length,3);
+  await client.preview(1);await client.preview(1);
+  assert.deepEqual([metadata,images],[2,1]);
+});
