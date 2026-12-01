@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {lstatSync} from 'node:fs';
 import {checked} from './library.ts';
 import {BackupError,verified,database,transfer,createManagedBackup} from './backup.ts';
-import {MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY,SMITHSONIAN_POLICY} from './provider-gateway.ts';
+import {MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY,SMITHSONIAN_POLICY,WIKIMEDIA_POLICY} from './provider-gateway.ts';
 
 type Row=Record<string,any>;
 type Choice='current'|'backup'|'merge';
@@ -13,7 +13,7 @@ type Catalog={artwork:Row[];derivatives:Row[];collections:Row[];collection_membe
 const tables=['artwork','derivatives','collections','collection_members','provider_settings','provider_contacts','provider_policy_revisions','asset_tokens','provider_imports','met_imports'] as const;
 const ID=/^[0-9a-f]{64}$/;
 const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const policies=[MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY,SMITHSONIAN_POLICY];
+const policies=[MET_POLICY,CHICAGO_POLICY,CLEVELAND_POLICY,SMITHSONIAN_POLICY,WIKIMEDIA_POLICY];
 const key=(r:Row)=>String(r.id);
 const json=(r:unknown)=>JSON.stringify(r);
 function catalog(db:DatabaseSync):Catalog{
@@ -38,7 +38,7 @@ function validateIncoming(c:Catalog){
   if(c.provider_settings.some(r=>r.id==='chicago'&&r.enabled===1)&&!c.provider_contacts.some(r=>r.provider_id==='chicago'))throw new BackupError('Enabled Chicago provider has no contact');
   for(const r of c.provider_policy_revisions)if(!policies.some(p=>p.id===r.provider_id)||r.revision!==1)throw new BackupError('Unsupported provider policy revision');
   for(const r of c.asset_tokens)if(!UUID.test(r.id)||!ID.test(r.digest)||typeof r.name!=='string'||!r.name.trim()||r.name.length>100||!Number.isFinite(Date.parse(r.created_at))||(r.revoked_at!==null&&!Number.isFinite(Date.parse(r.revoked_at))))throw new BackupError('Invalid access token record');
-  for(const r of c.provider_imports)if(!policies.some(p=>p.id===r.provider_id)||!(r.provider_id==='smithsonian'?/^edanmdm:[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(r.object_id)&&!r.object_id.includes('..'):/^\d+$/.test(r.object_id))||!ID.test(r.artwork_id)||r.license!=='CC0'||typeof r.source_url!=='string'||!r.source_url.startsWith('https://')||r.source_url.length>2048||typeof r.object_date!=='string'||r.object_date.length>500)throw new BackupError('Invalid provider provenance');
+  for(const r of c.provider_imports)if(!policies.some(p=>p.id===r.provider_id)||!(r.provider_id==='smithsonian'?/^edanmdm:[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(r.object_id)&&!r.object_id.includes('..'):/^\d+$/.test(r.object_id))||!ID.test(r.artwork_id)||(r.license!=='CC0'&&!(r.provider_id==='wikimedia'&&r.license==='Public domain'))||typeof r.source_url!=='string'||!r.source_url.startsWith('https://')||r.source_url.length>2048||typeof r.object_date!=='string'||r.object_date.length>500)throw new BackupError('Invalid provider provenance');
 }
 function providerConfig(c:Catalog,id:string,cache:Map<string,number>){
   const r=c.provider_settings.find(r=>r.id===id);
