@@ -168,7 +168,8 @@ export class ProviderGateway {
     const met=this.policy.id==='met';
     const host=spec.kind==='metadata'?(this.policy.metadataHost??(met?'collectionapi.metmuseum.org':'')):(this.policy.imageHost??(met?'images.metmuseum.org':''));
     const prefix=spec.kind==='metadata'?(this.policy.metadataPrefix??(met?'/public/collection/':'')):(this.policy.imagePrefix??'/');
-    if(!host||!prefix||u.protocol!=='https:'||u.username||u.password||u.hash||u.host!==host||!u.pathname.startsWith(prefix))throw new ProviderError('Untrusted provider URL');
+    const alternateThumbnail=this.policy.id==='wikimedia'&&spec.kind==='preview'&&u.host==='thumb.wikimedia.org'&&u.pathname.startsWith('/wikipedia/commons/thumb/');
+    if(!host||!prefix||u.protocol!=='https:'||u.username||u.password||u.hash||(u.host!==host&&!alternateThumbnail)||!u.pathname.startsWith(prefix))throw new ProviderError('Untrusted provider URL');
   }
   private async execute(spec:RequestSpec,send:()=>Promise<Buffer>,generation:number,subscribers:Set<AbortSignal|undefined>){
     for(;;){
