@@ -109,3 +109,47 @@ test('production Commons provider is opt-in and needs no account',async t=>{
   const commons=list.json().items.find((v:{policy:{id:string}})=>v.policy.id==='wikimedia');
   assert.ok(commons);assert.equal(commons.settings.enabled,false);assert.equal(commons.configured,true);
 });
+
+
+test('Commons accepts official migrated thumbnail URLs and public-domain mark labels without broadening original hosts',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  const thumbnail='https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Water_Lilies_(Monet,_1919).JPG/960px-Water_Lilies_(Monet,_1919).JPG';
+  const original='https://upload.wikimedia.org/wikipedia/commons/b/ba/Water_Lilies_(Monet,_1919).JPG';
+  const rows=[
+    file(1,{url:original,thumburl:thumbnail},{LicenseShortName:meta('PDM')}),
+    file(2,{thumburl:thumbnail.replace('thumb.wikimedia.org','thumb.wikimedia.org.example.org')}),
+    file(3,{url:thumbnail}),
+    file(4,{thumburl:thumbnail},{LicenseShortName:meta('Creative Commons Public Domain Mark 1.0'),Copyrighted:meta('True')}),
+    file(5,{thumburl:thumbnail},{LicenseShortName:meta('PDM'),AttributionRequired:meta('True')})
+  ];
+  let calls=0;
+  const client=new WikimediaClient(gateway.request,async input=>{
+    const u=new URL(String(input));calls++;
+    if(u.host==='thumb.wikimedia.org')return new Response('fixture image');
+    assert.equal(u.searchParams.get('iiurlwidth'),'960');
+    assert.equal(u.searchParams.get('gsrsearch'),'Monet water lilies');
+    return Response.json({batchcomplete:true,query:{pages:rows}});
+  },gateway.cachedMetadata);
+  const result=await client.search('Monet water lilies',0,false);
+  assert.deepEqual(result.items.map(v=>[v.objectId,v.license]),[[1,'Public domain']]);
+  assert.equal(result.excluded.length,4);
+  await client.preview(1);assert.equal(calls,2);
+  await client.preview(1);assert.equal(calls,2);
+  await assert.rejects(gateway.request({url:thumbnail,kind:'download'},async()=>Buffer.from('unexpected')),/Untrusted/);
+  await assert.rejects(gateway.request({url:thumbnail.replace('/commons/thumb/','/commons/'),kind:'preview'},async()=>Buffer.from('unexpected')),/Untrusted/);
+  await assert.rejects(gateway.request({url:thumbnail.replace('thumb.wikimedia.org','thumb.wikimedia.org.example.org'),kind:'preview'},async()=>Buffer.from('unexpected')),/Untrusted/);
+});
+test('Commons connection check uses one known file lookup and reports exclusion distinctly',async t=>{
+  const {db,gateway}=setup();t.after(()=>db.close());
+  const title='File:Monet Water Lilies 1916.jpg';let mode='eligible',calls=0;
+  const client=new WikimediaClient(gateway.request,async input=>{
+    calls++;const u=new URL(String(input));
+    assert.equal(u.searchParams.get('titles'),title);
+    assert.equal(u.searchParams.has('generator'),false);
+    const row={...file(12,{width:601,height:600,size:71000},{LicenseShortName:meta(mode==='restricted'?'CC BY-SA 4.0':'PDM')}),title};
+    return Response.json({batchcomplete:true,query:{pages:mode==='missing'?[]:[row]}});
+  },gateway.cachedMetadata);
+  await client.testConnection();assert.equal(calls,1);
+  mode='restricted';await assert.rejects(client.testConnection(),/reference file was excluded: not_public_domain/);assert.equal(calls,2);
+  mode='missing';await assert.rejects(client.testConnection(),/reference file was missing or unexpected/);assert.equal(calls,3);
+});
