@@ -29,27 +29,38 @@ function imageUrl(raw:unknown,thumbnail=false):string|null{
   if(typeof raw!=='string'||raw.length>2048)return null;
   try{
     const u=new URL(raw);
-    if(u.protocol!=='https:'||(u.host!=='upload.wikimedia.org'&&!(thumbnail&&u.host==='thumb.wikimedia.org'&&u.pathname.startsWith('/wikipedia/commons/thumb/')))||u.username||u.password||u.search||u.hash||!u.pathname.startsWith('/wikipedia/commons/'))return null;
+    if(u.protocol!=='https:'||(u.host!=='upload.wikimedia.org'&&!(thumbnail&&u.host==='thumb.wikimedia.org'&&u.pathname.startsWith('/wikipedia/commons/thumb/')))||u.username||u.password||u.hash||!u.pathname.startsWith('/wikipedia/commons/'))return null;
+    // Wikimedia adds provenance parameters to imageinfo URLs. Preserve the
+    // documented values for their traffic accounting; reject all other queries.
+    const allowed:Record<string,readonly string[]>={utm_source:['commons.wikimedia.org'],utm_campaign:['imageinfo'],utm_content:['original','thumbnail']};
+    const seen=new Set<string>();
+    for(const [key,value] of u.searchParams){
+      if(seen.has(key)||!Object.hasOwn(allowed,key)||!allowed[key].includes(value))return null;
+      seen.add(key);
+    }
+    u.searchParams.sort();
     const path=decodeURIComponent(u.pathname);
     if(path.split('/').some(segment=>segment==='..'||segment==='.')||/[\x00-\x1f\x7f\\]/.test(path)||!/\.(?:jpe?g|png)$/i.test(path))return null;
     return u.href;
   }catch{return null;}
 }
-type Normalized={artwork:ProviderArtwork}|{excluded:ExcludedArtwork};
+type Normalized={artwork:ProviderArtwork}|{excluded:ExcludedArtwork;detail?:string};
 function normalize(input:unknown):Normalized{
   const page=record(input),id=page.pageid;
   if(!idValid(id)||page.ns!==6)throw new MetError('Invalid Commons file page identity');
   const file=typeof page.title==='string'&&page.title.startsWith('File:')?page.title.slice(5):'';
   const ii=record(array(page.imageinfo)[0]),meta=record(ii.extmetadata);
   const title=plain(value(meta,'ObjectName'))||plain(file.replace(/\.(?:jpg|jpeg|png)$/i,''))||'Untitled';
-  const exclude=(reason:ExcludedArtwork['reason']):Normalized=>({excluded:{objectId:id,title,reason}});
+  const exclude=(reason:ExcludedArtwork['reason'],detail?:string):Normalized=>({excluded:{objectId:id,title,reason},detail});
   if(!file||page.missing!==undefined||!array(page.imageinfo).length)return exclude('missing_primary_image');
   const rights=license(meta);
   if(!rights)return exclude('not_public_domain');
-  if(ii.mime!=='image/jpeg'&&ii.mime!=='image/png')return exclude('unsupported_image_url');
-  if(!idValid(ii.size)||ii.size>MAX_BYTES||!idValid(ii.width)||!idValid(ii.height)||ii.width*ii.height>MAX_PIXELS)return exclude('unsupported_image_url');
+  if(ii.mime!=='image/jpeg'&&ii.mime!=='image/png')return exclude('unsupported_image_url','unsupported MIME type');
+  if(!idValid(ii.size)||!idValid(ii.width)||!idValid(ii.height))return exclude('unsupported_image_url','missing or invalid size/dimensions');
+  if(ii.size>MAX_BYTES||ii.width*ii.height>MAX_PIXELS)return exclude('unsupported_image_url','original exceeds byte/pixel limit');
   const image=imageUrl(ii.url),preview=imageUrl(ii.thumburl??ii.url,true);
-  if(!image||!preview)return exclude('unsupported_image_url');
+  if(!image)return exclude('unsupported_image_url','original URL failed validation');
+  if(!preview)return exclude('unsupported_image_url','thumbnail URL failed validation');
   return {artwork:{objectId:id,title,artist:plain(value(meta,'Artist'))||'Unknown artist',date:plain(value(meta,'DateTimeOriginal')),license:rights,sourceUrl:'https://commons.wikimedia.org/wiki/Special:Redirect/page/'+id,image,preview}};
 }
 async function bounded(response:Response,max:number):Promise<Buffer>{
@@ -142,6 +153,6 @@ export class WikimediaClient implements ArtworkProvider{
     const rows=array(record(response.query).pages);
     if(rows.length!==1||!idValid(record(rows[0]).pageid)||record(rows[0]).title!==title)throw new MetError('Commons connected, but the reference file was missing or unexpected');
     const result=normalize(rows[0]);
-    if(!('artwork'in result))throw new MetError('Commons connected, but the reference file was excluded: '+result.excluded.reason);
+    if(!('artwork'in result))throw new MetError('Commons connected, but the reference file was excluded: '+result.excluded.reason+(result.detail?' ('+result.detail+')':''));
   }
 }
