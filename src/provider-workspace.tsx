@@ -85,7 +85,7 @@ function ProviderPanel({status,busy,run,update,refresh,onChanged}:{status:Status
           <div className="toolbar"><button disabled={busy||!email.trim()}>Save contact</button>{status.configured&&!status.settings.enabled&&<button type="button" disabled={busy} onClick={()=>action(async()=>{update(await request<Status>(base+'/contact','PUT',{email:''}));setEmail('');onChanged();setNotice('Contact removed.');})}>Remove contact</button>}</div>
         </form>}
         <div className="toolbar"><button className={status.settings.enabled?'':'primary'} disabled={busy||(!status.settings.enabled&&!status.configured)} onClick={()=>action(setEnabled)}>{status.settings.enabled?'Disable provider':'Enable provider'}</button><button disabled={busy||!canTestProvider(status)} onClick={()=>action(async()=>{update(await request<Status>(base+'/test','POST'));setNotice('Connection test succeeded.');})}>Test connection</button>{status.blocked&&<button disabled={busy} onClick={()=>{if(window.confirm('Resume only after reviewing the provider access issue. Continue?'))action(async()=>{update(await request<Status>(base+'/resume','POST'));setNotice('Access pause cleared.');});}}>Resume access</button>}</div>
-        {status.cooldownUntil>Date.now()&&<p className="muted">Cooldown until {time(status.cooldownUntil)}.</p>}
+        {status.cooldownUntil>Date.now()&&<p className="muted">Upstream cooldown until {time(status.cooldownUntil)}.</p>}
         <small>Last successful upstream response: {time(status.lastSuccess)}</small>
       </div>
       <details className="provider-advanced"><summary>Request limits {dirty&&<small>· Unsaved changes</small>}</summary>
