@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [devl, main, migration/typescript]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Unit tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Runtime versions
+        run: |
+          node --version
+          npm --version
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Strict TypeScript check
+        run: npm run typecheck
+      - name: Build browser application
+        run: npm run build
+      - name: Run offline unit and API integration tests
+        run: npm test
+
+  dependency-audit:
+    name: Dependency security audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Audit all locked dependencies
+        run: npm audit --audit-level=high
+      - name: Audit production dependencies
+        if: always()
+        run: npm audit --omit=dev --audit-level=high
+
+  container-smoke:
+    name: Docker build and smoke test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise Compose deployment
+        run: bash scripts/container-smoke.sh
+      - name: Save exact tested image
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+        run: |
+          test "$(docker image inspect frame-art-manager:ci --format '{{.Architecture}}')" = "${{ matrix.arch }}"
+          docker save frame-art-manager:ci | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+        with:
+          name: tested-image-${{ matrix.arch }}
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish verified multi-platform image
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+    needs: [unit-tests, dependency-audit, container-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tested-image-*
+          path: tested-images
+      - name: Validate release and publish tested images
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish-image.sh
