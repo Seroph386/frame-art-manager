@@ -11,9 +11,11 @@ admin=http://127.0.0.1:18080
 assets=http://127.0.0.1:18081
 password_file=$(mktemp)
 backup_file=$(mktemp)
+bind_dir=""
 cleanup() {
   docker compose down -v --remove-orphans
   rm -f "$password_file" "$backup_file"
+  if [[ -n "$bind_dir" ]]; then sudo rm -rf -- "$bind_dir"; fi
 }
 trap cleanup EXIT
 docker compose config --quiet
@@ -49,3 +51,28 @@ docker compose -f compose.yaml -f compose.auth.yaml up -d --no-build --wait --wa
 test "$(curl -s -o /dev/null -w '%{http_code}' "$admin/api/artwork")" = 401
 curl -fsS -u ci:synthetic-ci-password "$admin/api/artwork" | jq -e '.items==[]'
 curl -fsS -H "Authorization: Bearer $token" "$assets/api/v1/assets" | jq -e '.items==[]'
+
+# On the Linux CI runner, exercise the actual dedicated host-storage overlay.
+# Never use a preexisting host path; cleanup is limited to the synthetic temp directory.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  docker compose down --remove-orphans
+  bind_dir=$(mktemp -d)
+  sudo chown 1000:1000 "$bind_dir"
+  sudo chmod 700 "$bind_dir"
+  export FRAME_ART_LIBRARY_HOST_PATH="$bind_dir"
+  bind_compose=(docker compose -f compose.yaml -f compose.bind.yaml)
+  "${bind_compose[@]}" config --quiet
+  "${bind_compose[@]}" up -d --no-build --wait --wait-timeout 90
+  container=$("${bind_compose[@]}" ps -q frame-art-manager)
+  test "$(docker inspect "$container" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}')" = "bind:$bind_dir"
+  sudo test -s "$bind_dir/catalog.sqlite3"
+  curl -fsS "$admin/api/artwork" | jq -e '.items==[]'
+  # Restore the archive from the named-volume test into the empty host library.
+  uploaded_id=$(curl -fsS -X POST -H 'Content-Type: application/x-frame-art-backup' --data-binary @"$backup_file" "$admin/api/backups/upload" | jq -er .id)
+  plan=$(curl -fsS -X POST "$admin/api/backups/$uploaded_id/preview" | jq -er .planId)
+  jq -n --arg plan "$plan" '{planId:$plan,choices:{},restoreTokens:false}' | curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- "$admin/api/backups/$uploaded_id/restore" | jq -e '.restored==true'
+  bind_token=$(curl -fsS -X POST -H 'Content-Type: application/json' -d '{"name":"Bind mount smoke fixture"}' "$admin/api/asset-tokens" | jq -er .token)
+  "${bind_compose[@]}" up -d --no-build --force-recreate --wait --wait-timeout 90
+  curl -fsS -H "Authorization: Bearer $bind_token" "$assets/api/v1/assets" | jq -e '.items==[]'
+  "${bind_compose[@]}" down --remove-orphans
+fi
