@@ -76,3 +76,13 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   curl -fsS -H "Authorization: Bearer $bind_token" "$assets/api/v1/assets" | jq -e '.items==[]'
   "${bind_compose[@]}" down --remove-orphans
 fi
+
+# Distribution Compose must run the same tested image without a source checkout/build.
+# Use a fresh synthetic named volume; retain the image for the publication job.
+docker compose down -v --remove-orphans
+distribution=(docker compose -f deploy/compose.yaml)
+"${distribution[@]}" config --format json | jq -e '.services["frame-art-manager"] | (has("build")|not) and .image=="frame-art-manager:ci"'
+"${distribution[@]}" up -d --no-build --wait --wait-timeout 90
+curl -fsS "$admin/healthz" | jq -e '.status=="ok"'
+test "$(curl -s -o /dev/null -w '%{http_code}' "$assets/api/v1/assets")" = 401
+"${distribution[@]}" down -v --remove-orphans

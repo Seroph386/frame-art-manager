@@ -59,9 +59,32 @@ The asset API remains independently authenticated in both modes; administration 
 
 ## Images and upgrades
 
-CI builds and exercises the Compose deployment using an isolated synthetic library. On an explicitly initiated CI workflow_dispatch on an allowed development/release branch, successful checks gate a GHCR preview publish tagged sha-FULL_COMMIT_SHA. No automatic publication on pushes, no mutable latest tag and no deployment automation. GHCR package permissions/visibility and the publishing path must be validated separately; no image publication is claimed from ordinary CI.
+CI builds and smoke-tests Linux AMD64 and ARM64 on native runners, then transfers the exact tested images to the publication job. Unit tests, strict TypeScript checks, frontend builds and dependency audits must all pass. Pull requests and feature branches never publish. Successful pushes (including merges) and manual dispatches on eligible branches publish to GHCR:
 
-To run a published image, set FRAME_ART_IMAGE to the desired GHCR commit tag, pull it, and use docker compose up -d --no-build --wait (with the same overlays). For local builds, pull the desired source revision and run docker compose up --build -d --wait. Always back up the dedicated library before upgrading; do not remove the volume or automatically downgrade the database. Inspect docker compose logs and health before retiring the previous version.
+| Source | Channel |
+| --- | --- |
+| migration/typescript | preview |
+| devl (once TypeScript is merged) | devl |
+| main (once TypeScript is merged) | latest |
+| vMAJOR.MINOR.PATCH tag matching package.json | MAJOR.MINOR.PATCH |
+
+Every publication also produces sha-FULL_COMMIT_SHA (multi-platform) and architecture-specific sha-FULL_COMMIT_SHA-amd64 / -arm64 tags. Moving channels can change; pin a registry digest for exact reproducibility. A rerun may rebuild a commit against updated base images. Release tags must match the application version. Publication does not deploy or restart any host.
+
+### Install without a source checkout
+
+Download [deploy/compose.yaml](../deploy/compose.yaml) to a dedicated directory on your Docker host as compose.yaml. It contains no build instruction, uses a persistent named volume, and defaults to the preview channel while TypeScript is in migration. For devl, latest, a version or a commit tag, set FRAME_ART_IMAGE to the corresponding ghcr.io/seroph386/frame-art-manager image in .env. Use latest only after the first stable main publication.
+
+```sh
+docker compose pull
+docker compose up -d --wait
+docker compose ps
+```
+
+Open http://localhost:8080 (or use an SSH tunnel from a remote browser). The asset API remains token-protected. Existing bind/auth/Smithsonian overlays can be downloaded separately and used with this file; follow the earlier sections for exact origins and secret files. Do not use the source-build Compose file for image-only installation.
+
+GHCR initially creates new packages with private visibility. The repository/package owner must set the package visibility to Public in its GitHub package settings for anonymous pulls. Until then, authorized users can authenticate with a package-read credential. A public repository alone does not guarantee a public package.
+
+Before upgrading, create and download a verified UI backup, record the current image digest, change FRAME_ART_IMAGE if desired, then run docker compose pull and docker compose up -d --wait. Do not remove the library volume. Rollback to an older image is appropriate only if the library schema is compatible; otherwise restore a known-good pre-upgrade backup into a separate fresh library running the previous image. Inspect health and logs. Local source builds remain supported using the root Compose file and docker compose up --build -d --wait.
 
 No HA integration, live device actions, remote TLS proxy configuration or deployment to actual infrastructure are performed by these packaging steps. Real LAN access and proxy validation remain required before stable deployment.
 

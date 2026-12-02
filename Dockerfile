@@ -7,6 +7,8 @@ COPY src/ ./src/
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/Seroph386/frame-art-manager" \
+      org.opencontainers.image.description="Local-first artwork curation and asset distribution"
 ENV NODE_ENV=production FRAME_ART_LIBRARY=/data
 WORKDIR /app
 COPY --from=build --chown=node:node /app/package.json /app/package-lock.json ./

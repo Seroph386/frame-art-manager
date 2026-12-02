@@ -1,0 +1,26 @@
+services:
+  frame-art-manager:
+    image: ${FRAME_ART_IMAGE:-ghcr.io/seroph386/frame-art-manager:preview}
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      FRAME_ART_LIBRARY: /data
+      FRAME_ART_ADMIN_BIND: "0.0.0.0"
+      FRAME_ART_ADMIN_ORIGINS: ${FRAME_ART_ADMIN_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      FRAME_ART_ASSET_BIND: "0.0.0.0"
+      FRAME_ART_ASSET_PORT: "8081"
+    ports:
+      - "${FRAME_ART_HOST_BIND:-127.0.0.1}:${FRAME_ART_ADMIN_PORT:-8080}:8080"
+      - "${FRAME_ART_ASSET_HOST_BIND:-127.0.0.1}:${FRAME_ART_ASSET_HOST_PORT:-8081}:8081"
+    volumes:
+      - library:/data
+    stop_grace_period: 45s
+volumes:
+  library:

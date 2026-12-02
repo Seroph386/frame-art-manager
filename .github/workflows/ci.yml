@@ -3,8 +3,12 @@ name: CI
 on:
   push:
   pull_request:
-    branches: [devl, main]
+    branches: [devl, main, migration/typescript]
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -52,17 +56,37 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
   container-smoke:
-    name: Docker build and smoke test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Docker build and smoke test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - name: Build and exercise Compose deployment
         run: bash scripts/container-smoke.sh
+      - name: Save exact tested image
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+        run: |
+          test "$(docker image inspect frame-art-manager:ci --format '{{.Architecture}}')" = "${{ matrix.arch }}"
+          docker save frame-art-manager:ci | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+        with:
+          name: tested-image-${{ matrix.arch }}
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 1
 
-  publish-preview:
-    name: Publish explicitly requested GHCR preview
-    if: github.event_name == 'workflow_dispatch' && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main')
+  publish:
+    name: Publish verified multi-platform image
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'migration/typescript' || github.ref_name == 'devl' || github.ref_name == 'main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
     needs: [unit-tests, dependency-audit, container-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -71,14 +95,11 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build and verify publish candidate
-        run: bash scripts/container-smoke.sh
-      - name: Publish commit-tagged preview (no deployment)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tested-image-*
+          path: tested-images
+      - name: Validate release and publish tested images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
-          docker tag frame-art-manager:ci "$image"
-          docker push "$image"
-          docker logout ghcr.io
+        run: bash scripts/publish-image.sh
